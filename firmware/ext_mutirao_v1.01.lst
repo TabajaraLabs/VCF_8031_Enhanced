@@ -1,0 +1,1282 @@
+                   ;****************************************************************************
+                   ;* EXTENSAO DO BASIC-52 PARA A PLACA MUTIRAO  (carregada no slot E000h)
+                   ;*  - I2CSTART/I2CSTOP/I2CPUT/I2CGET/RDSFR/WRSFR: de H.-J. Boehling & D. Wulf
+                   ;*    (ver cabecalho original abaixo), adaptados: barramento I2C em
+                   ;*    SDA=P1.0 e SCL=P1.1 (conector CN1, pinos I/O0 e I/O1); enderecos movidos
+                   ;*    para E000h e chamadas ao BASIC feitas em C030h.
+                   ;*  - NOVOS: RTCR/RTCW (relogio DS1307/DS3231) e LCDINIT/LCDCLS/LCDPOS/LCDCHR
+                   ;*    (LCD HD44780 com backpack PCF8574).  Veja o manual do monitor/BASIC.
+                   ;****************************************************************************
+                   ;****************************************************************************
+                   ;*                        BASIC-52 V1.31 enhancements                       *
+                   ;*          The following code enhanced BASIC-52 with new commands          *
+                   ;*               for I2C communicatin and read / write to SFR               *
+                   ;*--------------------------------------------------------------------------*
+                   ;* (C) H.-J. Boehling & D. Wulf 14.11.01                                    *
+                   ;*     http://home.arcor.de/h.boehling                                      *
+                   ;*     H-Boehling@gmx.de                                                    *
+                   ;****************************************************************************
+                   ;*
+                   ;* Four new I2C communication commands as I2C-bus master.
+                   ;*
+                   ;* The syntax to use is:
+                   ;*
+                   ;*     I2CSTART           Sends a start condition to I2C bus.
+                   ;*                        - Returns with busy, time out or status clear.
+                   ;*     I2CSTOP            Sends a stop condition to I2C bus.
+                   ;*                        - Returns with time out or status clear.
+                   ;*     I2CPUT [byte]      Sends a byte to the I2C bus.
+                   ;*                        - Returns with time out, no acknowledge or clear.
+                   ;*     I2CGET [variable]  Reads a byte from I2C to a BASIC variable.
+                   ;*                        - Set 18H (status) to 1 to send no acknowledge:
+                   ;*                           DBY(18H) = 1 : I2CGET B : I2CSTOP : PRINT B
+                   ;*                        - Returns with time out or status clear.
+                   ;*
+                   ;* Register 18H is the I2C communication status register; useage is:
+                   ;*
+                   ;*     STATUS=DBY(18H)
+                   ;*      IF STATUS.AND.2=2 PRINT "Time out error!"
+                   ;*      IF STATUS.AND.4=4 PRINT "Busy error!"
+                   ;*      IF STATUS.AND.8=8 PRINT "No acknowlege error!"
+                   ;*
+                   ;*---------------------------------------------------------------------------
+                   ;*
+                   ;* Two new commands to read from or write to a special funkton register:
+                   ;*
+                   ;*     WRSFR ([address]) [byte]      Writes to a special funkton register.
+                   ;*
+                   ;*     RDSFR ([address]) [variable]  Reads from a special funkton register.
+                   ;*
+                   ;* [address] is the address of the SFR and had to be a value between
+                   ;* 128 (080H) and 255 (0FFH).
+                   ;*
+                   ;****************************************************************************
+                   
+                   ;----- Definitions ----------------------------------------------------------
+                   
+                   SDA		bit	P1.0                    ;I2C serial data line.
+                   SCL		bit	P1.1                    ;I2C serial clock line.
+                   
+                   status		equ	018H			;Communication status.
+                   
+                   temp1		equ	11			;Temp. storage.
+                   
+                   xbit		bit	45			;Command extension present.
+                   
+                   ; the following bits will be set in the status byte:
+                   
+                   tout		equ	00000010B		;I2C time out status.
+                   busy		equ	00000100B		;I2C bus busy status.
+                   nack		equ	00001000B		;Slave sends no acknowledge.
+                   
+                   ;----------------------------------------------------------------------------
+                   ; The following code is necessary to notify the new statements to BASIC.
+                   
+                   		org	0E002H			;5Ah at 2002h tells BASIC-52
+E002  5A           		db	5AH			;to call 2048h (see below).
+                   		org	0E048H			;Set bit 45 to tell BASIC-52
+                   						;that custom commands or
+E048  D22D         		setb	xbit			;instructions have been
+E04A  22           		ret				;added.
+                   		org	0E070H			;Store starting address of
+E070  90E400       		mov	dptr,#vectortable	;vector table.
+E073  22           		ret
+                   		org	0E078H			;Store starting address of
+E078  90E418       		mov	dptr,#tokentable	;token table.
+E07B  22           		ret
+                   
+                   ; The old code for BASIC-52 V1.3 overwrite 2090H, but this address had to be
+                   ; used for a user reset routine! So the code now starts at here:
+                   
+                   ;===== Here starts the code for the new BASIC statements ====================
+                   
+                   		org	0E400h			;use any available address
+                   
+                   vectortable:					;Vector table starts here.
+                   						;Label to branch on:
+E400  E479         		dw	i2cstart		;I2CSTART command
+E402  E48F         		dw	i2cstop			;I2CSTOP command
+E404  E49D         		dw	i2cput			;I2CPUT command
+E406  E4D3         		dw	i2cget			;I2CGET command
+E408  E587         		dw	wrsfr			;WRSFR command
+E40A  E55F         		dw	rdsfr			;RDSFR command
+E40C  E8A4         		dw	rtcr			;RTCR command
+E40E  E908         		dw	rtcw			;RTCW command
+E410  E9D3         		dw	lcdinit			;LCDINIT command
+E412  EAD9         		dw	lcdcls			;LCDCLS command
+E414  EB03         		dw	lcdpos			;LCDPOS command
+E416  EB30         		dw	lcdchr			;LCDCHR command
+                   
+                   tokentable:					;Token table starts here.
+E418  10           		db	10H			;1. user defined token for
+E419  49324353..                   db      'I2CSTART'              ;command name.
+E421  00           		db	0			;End of token indicator
+E422  11           		db	11H			;2.
+E423  49324353..                   db      'I2CSTOP'
+E42A  00           		db	0
+E42B  12           		db	12H			;3.
+E42C  49324350..                   db      'I2CPUT'
+E432  00           		db	0
+E433  13           		db	13H			;4.
+E434  49324347..                   db      'I2CGET'
+E43A  00           		db	0
+E43B  14                           db      14H                     ;5.
+E43C  57525346..                   db      'WRSFR'
+E441  00           		db	0
+E442  15                           db      15H                     ;6.
+E443  52445346..                   db      'RDSFR'
+E448  00           		db	0
+E449  16                           db      16H
+E44A  52544352                     db      'RTCR'
+E44E  00           		db	0
+E44F  17                           db      17H
+E450  52544357                     db      'RTCW'
+E454  00           		db	0
+E455  18                           db      18H
+E456  4C434449..                   db      'LCDINIT'
+E45D  00           		db	0
+E45E  19                           db      19H
+E45F  4C434443..                   db      'LCDCLS'
+E465  00           		db	0
+E466  1A                           db      1AH
+E467  4C434450..                   db      'LCDPOS'
+E46D  00           		db	0
+E46E  1B                           db      1BH
+E46F  4C434443..                   db      'LCDCHR'
+E475  00           		db	0
+                   
+                   ;----- The following is necessary to get no problem with variable names -----
+                   
+E476  DF           		db	0DFH			;Dummy token.
+E477  7F           		db	07FH			;Unused dummy char.
+                   
+                   ;----------------------------------------------------------------------------
+                   
+E478  FF           		db	0FFH			;End of tokenlist indicator.
+                   
+                   ;----------------------------------------------------------------------------
+                   
+                   ;===== i2cstart - sends an I2C start condition to beginn communication ======
+                   
+E479  12E500       i2cstart:	call	SCLhigh			;Set SCL to high.
+E47C  7F04         		mov	R7,#4			;Load time out counter.
+E47E  D290         setSDA:		setb	SDA			;Set SDA to high.
+E480  209006       		jb	SDA,ishigh		;If not high bus is busy.
+E483  DFF9         		djnz	R7,setSDA		;If not try until R7 is zero.
+E485  431804       		orl	status,#busy		;Set busy status.
+E488  22           		ret				;return to BASIC.
+                   
+E489  C290         ishigh:		clr	SDA			;Set start condition.
+E48B  531800       		anl     status,#0		;Clear I2C status.
+E48E  22            		ret				;return to BASIC.
+                   
+                   ;===== i2cstop - sends an I2C stop condition to end communication ===========
+                   
+E48F  531800       i2cstop:	anl 	status,#0		;Clear I2C status.
+E492  C290         		clr	SDA			;Get SDA ready for stop.
+E494  12E500       		lcall 	SCLhigh			;Set clock for stop.
+E497  12E4FF                  	lcall	delay			;Delay 4 machine cycles.
+E49A  D290         		setb	SDA			;Set stop condition.
+E49C  22           		ret				;Return to BASIC.
+                   
+                   ;===== i2cput - sends a byte from a BASIC value out to the I2C bus ==========
+                   
+                   ;----- Get value and test for 8 bit only ------------------------------------
+                   
+E49D  7439         i2cput:		mov	A,#39H			;Put value to send on
+E49F  12C030       		lcall	0C030H			;argument stack.
+E4A2  7401         		mov	A,#1			;change value to 16 bit
+E4A4  12C030       		lcall	0C030H			;integer and write to R3:R1
+E4A7  BB0063       		cjne	R3,#0,i2cerror		;If R3 not zero	then
+                   						;value bigger than 0FFH.
+                   						;8 bit integer only error.
+                   
+                   ;----- Send byte to I2C bus -------------------------------------------------
+                   
+E4AA  E9           		mov	A,R1			;Load byte to send.
+E4AB  7E08         		mov	R6,#8			;Load bit counter
+E4AD  C291         send:		clr	SCL			;Make clock low
+E4AF  12E4FF                  	lcall	delay			;Delay 4 machine cycles.
+E4B2  33           		rlc	A			;Rotate data bit to C.
+E4B3  9290         		mov	SDA,C			;Put data bit on pin.
+E4B5  12E500       		lcall	SCLhigh		        ;Send clock.
+E4B8  12E4FF                  	lcall	delay			;Delay 4 machine cycles.
+E4BB  DEF0         		djnz	R6,send			;Repeat until all bits sent.
+                   
+                   ;----- Read acknowledge from slave ------------------------------------------
+                   
+E4BD  C291         		clr	SCL			;Make clock low.
+E4BF  12E4FF                  	lcall	delay			;Delay 4 machine cycles.
+E4C2  D290         		setb	SDA			;Release line for acknowledge.
+E4C4  12E500       		lcall	SCLhigh		        ;Send clock for acknowlege.
+E4C7  12E4FF       	     	lcall	delay			;Delay 4 machine cycles.
+E4CA  309003       		jnb	SDA,ackok		;Check for valid acknowledge.
+E4CD  431808       		orl	status,#nack		;Set no acknowledge status.
+E4D0  C291         ackok:		clr	SCL			;Finish acknowledge bit.
+E4D2  22           		ret				;Return to BASIC.
+                   
+                   ;===== i2cget - Reads one byte from I2C bus to the argument stack ===========
+                   
+E4D3  7E08         i2cget:		mov	R6,#8			;Load bit counter
+E4D5  C291         read:		clr	SCL			;Make clock low.
+E4D7  12E4FF                     	lcall	delay			;Delay 4 machine cycles.
+E4DA  12E500       		lcall	SCLhigh		        ;Send clock.
+E4DD  12E4FF       	   	lcall	delay			;Delay 4 machine cycles.
+E4E0  A290         		mov	C,SDA			;Get data bit from pin.
+E4E2  33           		rlc	A			;Rotate bit into result byte.
+E4E3  DEF0         		djnz	R6,read			;Repeat until all received.
+                   
+                   ;----- Put received byte on argument stack ----------------------------------
+                   
+E4E5  F8           		mov	R0,A			;Load R0 with reseived byte.
+E4E6  7A00         		mov	R2,#0			;Set high byte to zero.
+E4E8  749A         		mov	A,#9AH			;Put byte on argument stack
+E4EA  12C030       		lcall	0C030H			;with BASIC funktion.
+                   
+                   ;----- Send acknowledge to slave --------------------------------------------
+                   
+E4ED  C291         		clr	SCL			;Set clock low.
+E4EF  12E4FF                  	lcall	delay			;Delay 4 machine cycles.
+E4F2  E518         		mov	A,status		;Load acknowledge bit
+E4F4  13           		rrc	A			;into C and
+E4F5  9290         		mov	SDA,C			;send acknowledge bit.
+E4F7  12E500       		lcall	SCLhigh		        ;Send acknowledge clock.
+                   
+                   ;----- Set variable to received byte ----------------------------------------
+                   
+E4FA  7443         		mov	A,#43H			;Set next variable to value
+E4FC  02C030       		ljmp	0C030H			;on argument stack and
+                   						;return to BASIC.
+                   
+                   ;----- delay - generates a delay of 4 machine cycles ------------------------
+                   
+E4FF  22           delay:		ret				;4 cycles for CALL and RET.
+                   
+                   ;----- SCLhigh - sends SCL pin high and waits for any clock stretching ------
+                   
+E500  7F04         SCLhigh:	mov	R7,#4			;Load time out counter.
+E502  D291         setSCL:	   	setb	SCL			;Set SCL to high.
+E504  209105       	       	jb	SCL,quit		;If SCL actually high return.
+E507  DFF9         		djnz	R7,setSCL		;If not try until R7 is zero.
+E509  431802       		orl	status,#tout		;Set status time out.
+E50C  22           quit:		ret
+                   
+                   ;----- error - sends an error message to the terminal -----------------------
+                   
+E50D  7407         i2cerror:	mov	A,#7			;Send CR/LF
+E50F  12C030       		lcall	0C030H
+E512  7BE5         		mov	R3,#high i2cerrmsg	;Set string address.
+E514  7921         		mov	R1,#low i2cerrmsg
+E516  D234         error:		setb	34H			;Read string from code memory.
+E518  7406         		mov	A,#6			;Send String to
+E51A  12C030       		lcall	0C030H			;terminal.
+E51D  E4           		clr	A
+E51E  02C030       		ljmp	0C030H			;Back to command mode.
+                   
+E521  4552524F..   i2cerrmsg:      db 'ERROR: BAD I2CPUT ARGUMENT'
+E53B  22           		db	22H			;End of text.
+                   
+E53C  4552524F..   sfrerrmsg:      db 'ERROR: BAD SFR ARGUMENT'
+E553  22           		db	22H			;End of text.
+                   
+E554  7407         sfrerror:	mov	A,#7			;Send CR/LF
+E556  12C030       		lcall	0C030H
+E559  7BE5         		mov	R3,#high sfrerrmsg	;Set string address.
+E55B  793C         		mov	R1,#low sfrerrmsg
+E55D  80B7         		sjmp	error
+                   
+                   ;===== rdsfr - read from special funtion register ==========================
+                   
+E55F  7439         rdsfr:		mov     A,#39H                  ;Put address from text to
+E561  12C030       		lcall	0C030H			;argument stack.
+                   
+E564  7401         		mov	A,#1			;change value to 16 bit
+E566  12C030       		lcall	0C030H			;integer and write to R3:R1
+                   
+E569  BB00E8       		cjne	R3,#0,sfrerror		;If R3 not zero	then error.
+E56C  E9           		mov	A,R1			;Address to Acc.
+E56D  30E7E4       		jnb	Acc.7,sfrerror		;If address less then 80H!
+E570  FC           		mov	R4,A			;Address to R4.
+                   
+E571  7582CE       		mov	DPL,#low sfrgettab	;Set DPTR to jump
+E574  7583E5       		mov	DPH,#high sfrgettab	;table.
+E577  12E5AF       		call	do_sfr			;Read SFR.
+                   
+E57A  F8           		mov	R0,A			;Load R0 with SFR byte.
+E57B  7A00         		mov	R2,#0			;Set high byte to zero.
+E57D  749A         		mov	A,#9AH			;Put byte on argument stack
+E57F  12C030       		lcall	0C030H
+                   
+                   ;----- Set variable to SFR byte ---------------------------------------------
+                   
+E582  7443         		mov	A,#43H			;Set next variable to value
+E584  02C030       		ljmp	0C030H			;on argument stack and
+                   						;return to BASIC.
+                   
+                   ;===== wrsfr - write to special funtion register ============================
+                   
+E587  7439         wrsfr:		mov     A,#39H                  ;Put address from text to
+E589  12C030       		lcall	0C030H			;argument stack.
+                   
+E58C  7401         		mov	A,#1			;change value to 16 bit
+E58E  12C030       		lcall	0C030H			;integer and write to R3:R1
+E591  BB00C0       		cjne	R3,#0,sfrerror		;If R3 not zero	then error
+E594  E9           		mov	A,R1			;or
+E595  30E7BC       		jnb	Acc.7,sfrerror		;if address less then 80H!
+E598  890B         		mov	temp1,R1		;Save address.
+                   
+E59A  7439         		mov	A,#39H			;Put value to write on
+E59C  12C030       		lcall	0C030H			;argument stack.
+                   
+E59F  7401         		mov	A,#1			;change value to 16 bit
+E5A1  12C030       		lcall	0C030H			;integer and write to R3:R1
+E5A4  BB00AD       		cjne	R3,#0,sfrerror		;If R3 not zero	then
+                   						;8 bit integer only error.
+E5A7  7582CC       		mov	DPL,#low sfrputtab	;Set DPTR to jump
+E5AA  7583E5       		mov	DPH,#high sfrputtab	;table.
+E5AD  AC0B         		mov	R4,temp1		;Address to write to R4.
+                   
+                   ;----- do_sfr - read from or wright to SFR ----------------------------------
+                   
+                   ;----- Calculate the jump ---------------------------------------------------
+                   
+E5AF  EC           do_sfr:		mov	A,R4			;Address to Acc
+E5B0  2480         		add	A,#80H
+E5B2  FC           		mov	R4,A
+E5B3  7800         		mov	R0,#0
+E5B5  25E0         		add	A,ACC			;*2
+E5B7  C8           		xch	A,R0
+E5B8  35E0         		addc	A,ACC			;carry
+E5BA  C8           		xch	A,R0
+E5BB  25E0         		add	A,ACC			;*4
+E5BD  C8           		xch	A,R0
+E5BE  35E0         		addc	A,ACC			;carry
+E5C0  C8                           xch     A,R0
+                   
+                   ;----- Load DPTR with offset and jump ---------------------------------------
+                   
+E5C1  2582                         add     A,DPL
+E5C3  F582         		mov	DPL,A
+E5C5  E8           		mov	A,R0
+E5C6  3583         		addc	A,DPH
+E5C8  F583         		mov	DPH,A
+E5CA  EC           		mov	A,R4
+E5CB  73           		jmp	@A+DPTR			;Jump into table.
+                   
+                   ;----- The direct addressing table ------------------------------------------
+                   
+E5CC  8980         sfrputtab:	mov	128,R1
+E5CE  E580         sfrgettab:	mov	A,128
+E5D0  22           		ret
+E5D1  8981         		mov	129,R1
+E5D3  E581         		mov	A,129
+E5D5  22           		ret
+E5D6  8982         		mov	130,R1
+E5D8  E582         		mov	A,130
+E5DA  22           		ret
+E5DB  8983         		mov	131,R1
+E5DD  E583         		mov	A,131
+E5DF  22           		ret
+E5E0  8984         		mov	132,R1
+E5E2  E584         		mov	A,132
+E5E4  22           		ret
+E5E5  8985         		mov	133,R1
+E5E7  E585         		mov	A,133
+E5E9  22           		ret
+E5EA  8986         		mov	134,R1
+E5EC  E586         		mov	A,134
+E5EE  22           		ret
+E5EF  8987         		mov	135,R1
+E5F1  E587         		mov	A,135
+E5F3  22           		ret
+E5F4  8988         		mov	136,R1
+E5F6  E588         		mov	A,136
+E5F8  22           		ret
+E5F9  8989         		mov	137,R1
+E5FB  E589         		mov	A,137
+E5FD  22           		ret
+E5FE  898A         		mov	138,R1
+E600  E58A         		mov	A,138
+E602  22           		ret
+E603  898B         		mov	139,R1
+E605  E58B         		mov	A,139
+E607  22           		ret
+E608  898C         		mov	140,R1
+E60A  E58C         		mov	A,140
+E60C  22           		ret
+E60D  898D         		mov	141,R1
+E60F  E58D         		mov	A,141
+E611  22           		ret
+E612  898E         		mov	142,R1
+E614  E58E         		mov	A,142
+E616  22           		ret
+E617  898F         		mov	143,R1
+E619  E58F         		mov	A,143
+E61B  22           		ret
+E61C  8990         		mov	144,R1
+E61E  E590         		mov	A,144
+E620  22           		ret
+E621  8991         		mov	145,R1
+E623  E591         		mov	A,145
+E625  22           		ret
+E626  8992         		mov	146,R1
+E628  E592         		mov	A,146
+E62A  22           		ret
+E62B  8993         		mov	147,R1
+E62D  E593         		mov	A,147
+E62F  22           		ret
+E630  8994         		mov	148,R1
+E632  E594         		mov	A,148
+E634  22           		ret
+E635  8995         		mov	149,R1
+E637  E595         		mov	A,149
+E639  22           		ret
+E63A  8996         		mov	150,R1
+E63C  E596         		mov	A,150
+E63E  22           		ret
+E63F  8997         		mov	151,R1
+E641  E597         		mov	A,151
+E643  22           		ret
+E644  8998         		mov	152,R1
+E646  E598         		mov	A,152
+E648  22           		ret
+E649  8999         		mov	153,R1
+E64B  E599         		mov	A,153
+E64D  22           		ret
+E64E  899A         		mov	154,R1
+E650  E59A         		mov	A,154
+E652  22           		ret
+E653  899B         		mov	155,R1
+E655  E59B         		mov	A,155
+E657  22           		ret
+E658  899C         		mov	156,R1
+E65A  E59C         		mov	A,156
+E65C  22           		ret
+E65D  899D         		mov	157,R1
+E65F  E59D         		mov	A,157
+E661  22           		ret
+E662  899E         		mov	158,R1
+E664  E59E         		mov	A,158
+E666  22           		ret
+E667  899F         		mov	159,R1
+E669  E59F         		mov	A,159
+E66B  22           		ret
+E66C  89A0         		mov	160,R1
+E66E  E5A0         		mov	A,160
+E670  22           		ret
+E671  89A1         		mov	161,R1
+E673  E5A1         		mov	A,161
+E675  22           		ret
+E676  89A2         		mov	162,R1
+E678  E5A2         		mov	A,162
+E67A  22           		ret
+E67B  89A3         		mov	163,R1
+E67D  E5A3         		mov	A,163
+E67F  22           		ret
+E680  89A4         		mov	164,R1
+E682  E5A4         		mov	A,164
+E684  22           		ret
+E685  89A5         		mov	165,R1
+E687  E5A5         		mov	A,165
+E689  22           		ret
+E68A  89A6         		mov	166,R1
+E68C  E5A6         		mov	A,166
+E68E  22           		ret
+E68F  89A7         		mov	167,R1
+E691  E5A7         		mov	A,167
+E693  22           		ret
+E694  89A8         		mov	168,R1
+E696  E5A8         		mov	A,168
+E698  22           		ret
+E699  89A9         		mov	169,R1
+E69B  E5A9         		mov	A,169
+E69D  22           		ret
+E69E  89AA         		mov	170,R1
+E6A0  E5AA         		mov	A,170
+E6A2  22           		ret
+E6A3  89AB         		mov	171,R1
+E6A5  E5AB         		mov	A,171
+E6A7  22           		ret
+E6A8  89AC         		mov	172,R1
+E6AA  E5AC         		mov	A,172
+E6AC  22           		ret
+E6AD  89AD         		mov	173,R1
+E6AF  E5AD         		mov	A,173
+E6B1  22           		ret
+E6B2  89AE         		mov	174,R1
+E6B4  E5AE         		mov	A,174
+E6B6  22           		ret
+E6B7  89AF         		mov	175,R1
+E6B9  E5AF         		mov	A,175
+E6BB  22           		ret
+E6BC  89B0         		mov	176,R1
+E6BE  E5B0         		mov	A,176
+E6C0  22           		ret
+E6C1  89B1         		mov	177,R1
+E6C3  E5B1         		mov	A,177
+E6C5  22           		ret
+E6C6  89B2         		mov	178,R1
+E6C8  E5B2         		mov	A,178
+E6CA  22           		ret
+E6CB  89B3         		mov	179,R1
+E6CD  E5B3         		mov	A,179
+E6CF  22           		ret
+E6D0  89B4         		mov	180,R1
+E6D2  E5B4         		mov	A,180
+E6D4  22           		ret
+E6D5  89B5         		mov	181,R1
+E6D7  E5B5         		mov	A,181
+E6D9  22           		ret
+E6DA  89B6         		mov	182,R1
+E6DC  E5B6         		mov	A,182
+E6DE  22           		ret
+E6DF  89B7         		mov	183,R1
+E6E1  E5B7         		mov	A,183
+E6E3  22           		ret
+E6E4  89B8         		mov	184,R1
+E6E6  E5B8         		mov	A,184
+E6E8  22           		ret
+E6E9  89B9         		mov	185,R1
+E6EB  E5B9         		mov	A,185
+E6ED  22           		ret
+E6EE  89BA         		mov	186,R1
+E6F0  E5BA         		mov	A,186
+E6F2  22           		ret
+E6F3  89BB         		mov	187,R1
+E6F5  E5BB         		mov	A,187
+E6F7  22           		ret
+E6F8  89BC         		mov	188,R1
+E6FA  E5BC         		mov	A,188
+E6FC  22           		ret
+E6FD  89BD         		mov	189,R1
+E6FF  E5BD         		mov	A,189
+E701  22           		ret
+E702  89BE         		mov	190,R1
+E704  E5BE         		mov	A,190
+E706  22           		ret
+E707  89BF         		mov	191,R1
+E709  E5BF         		mov	A,191
+E70B  22           		ret
+E70C  89C0         		mov	192,R1
+E70E  E5C0         		mov	A,192
+E710  22           		ret
+E711  89C1         		mov	193,R1
+E713  E5C1         		mov	A,193
+E715  22           		ret
+E716  89C2         		mov	194,R1
+E718  E5C2         		mov	A,194
+E71A  22           		ret
+E71B  89C3         		mov	195,R1
+E71D  E5C3         		mov	A,195
+E71F  22           		ret
+E720  89C4         		mov	196,R1
+E722  E5C4         		mov	A,196
+E724  22           		ret
+E725  89C5         		mov	197,R1
+E727  E5C5         		mov	A,197
+E729  22           		ret
+E72A  89C6         		mov	198,R1
+E72C  E5C6         		mov	A,198
+E72E  22           		ret
+E72F  89C7         		mov	199,R1
+E731  E5C7         		mov	A,199
+E733  22           		ret
+E734  89C8         		mov	200,R1
+E736  E5C8         		mov	A,200
+E738  22           		ret
+E739  89C9         		mov	201,R1
+E73B  E5C9         		mov	A,201
+E73D  22           		ret
+E73E  89CA         		mov	202,R1
+E740  E5CA         		mov	A,202
+E742  22           		ret
+E743  89CB         		mov	203,R1
+E745  E5CB         		mov	A,203
+E747  22           		ret
+E748  89CC         		mov	204,R1
+E74A  E5CC         		mov	A,204
+E74C  22           		ret
+E74D  89CD         		mov	205,R1
+E74F  E5CD         		mov	A,205
+E751  22           		ret
+E752  89CE         		mov	206,R1
+E754  E5CE         		mov	A,206
+E756  22           		ret
+E757  89CF         		mov	207,R1
+E759  E5CF         		mov	A,207
+E75B  22           		ret
+E75C  89D0         		mov	208,R1
+E75E  E5D0         		mov	A,208
+E760  22           		ret
+E761  89D1         		mov	209,R1
+E763  E5D1         		mov	A,209
+E765  22           		ret
+E766  89D2         		mov	210,R1
+E768  E5D2         		mov	A,210
+E76A  22           		ret
+E76B  89D3         		mov	211,R1
+E76D  E5D3         		mov	A,211
+E76F  22           		ret
+E770  89D4         		mov	212,R1
+E772  E5D4         		mov	A,212
+E774  22           		ret
+E775  89D5         		mov	213,R1
+E777  E5D5         		mov	A,213
+E779  22           		ret
+E77A  89D6         		mov	214,R1
+E77C  E5D6         		mov	A,214
+E77E  22           		ret
+E77F  89D7         		mov	215,R1
+E781  E5D7         		mov	A,215
+E783  22           		ret
+E784  89D8         		mov	216,R1
+E786  E5D8         		mov	A,216
+E788  22           		ret
+E789  89D9         		mov	217,R1
+E78B  E5D9         		mov	A,217
+E78D  22           		ret
+E78E  89DA         		mov	218,R1
+E790  E5DA         		mov	A,218
+E792  22           		ret
+E793  89DB         		mov	219,R1
+E795  E5DB         		mov	A,219
+E797  22           		ret
+E798  89DC         		mov	220,R1
+E79A  E5DC         		mov	A,220
+E79C  22           		ret
+E79D  89DD         		mov	221,R1
+E79F  E5DD         		mov	A,221
+E7A1  22           		ret
+E7A2  89DE         		mov	222,R1
+E7A4  E5DE         		mov	A,222
+E7A6  22           		ret
+E7A7  89DF         		mov	223,R1
+E7A9  E5DF         		mov	A,223
+E7AB  22           		ret
+E7AC  89E0         		mov	224,R1
+E7AE  E5E0         		mov	A,224
+E7B0  22           		ret
+E7B1  89E1         		mov	225,R1
+E7B3  E5E1         		mov	A,225
+E7B5  22           		ret
+E7B6  89E2         		mov	226,R1
+E7B8  E5E2         		mov	A,226
+E7BA  22           		ret
+E7BB  89E3         		mov	227,R1
+E7BD  E5E3         		mov	A,227
+E7BF  22           		ret
+E7C0  89E4         		mov	228,R1
+E7C2  E5E4         		mov	A,228
+E7C4  22           		ret
+E7C5  89E5         		mov	229,R1
+E7C7  E5E5         		mov	A,229
+E7C9  22           		ret
+E7CA  89E6         		mov	230,R1
+E7CC  E5E6         		mov	A,230
+E7CE  22           		ret
+E7CF  89E7         		mov	231,R1
+E7D1  E5E7         		mov	A,231
+E7D3  22           		ret
+E7D4  89E8         		mov	232,R1
+E7D6  E5E8         		mov	A,232
+E7D8  22           		ret
+E7D9  89E9         		mov	233,R1
+E7DB  E5E9         		mov	A,233
+E7DD  22           		ret
+E7DE  89EA         		mov	234,R1
+E7E0  E5EA         		mov	A,234
+E7E2  22           		ret
+E7E3  89EB         		mov	235,R1
+E7E5  E5EB         		mov	A,235
+E7E7  22           		ret
+E7E8  89EC         		mov	236,R1
+E7EA  E5EC         		mov	A,236
+E7EC  22           		ret
+E7ED  89ED         		mov	237,R1
+E7EF  E5ED         		mov	A,237
+E7F1  22           		ret
+E7F2  89EE         		mov	238,R1
+E7F4  E5EE         		mov	A,238
+E7F6  22           		ret
+E7F7  89EF         		mov	239,R1
+E7F9  E5EF         		mov	A,239
+E7FB  22           		ret
+E7FC  89F0         		mov	240,R1
+E7FE  E5F0         		mov	A,240
+E800  22           		ret
+E801  89F1         		mov	241,R1
+E803  E5F1         		mov	A,241
+E805  22           		ret
+E806  89F2         		mov	242,R1
+E808  E5F2         		mov	A,242
+E80A  22           		ret
+E80B  89F3         		mov	243,R1
+E80D  E5F3         		mov	A,243
+E80F  22           		ret
+E810  89F4         		mov	244,R1
+E812  E5F4         		mov	A,244
+E814  22           		ret
+E815  89F5         		mov	245,R1
+E817  E5F5         		mov	A,245
+E819  22           		ret
+E81A  89F6         		mov	246,R1
+E81C  E5F6         		mov	A,246
+E81E  22           		ret
+E81F  89F7         		mov	247,R1
+E821  E5F7         		mov	A,247
+E823  22           		ret
+E824  89F8         		mov	248,R1
+E826  E5F8         		mov	A,248
+E828  22           		ret
+E829  89F9         		mov	249,R1
+E82B  E5F9         		mov	A,249
+E82D  22           		ret
+E82E  89FA         		mov	250,R1
+E830  E5FA         		mov	A,250
+E832  22           		ret
+E833  89FB         		mov	251,R1
+E835  E5FB         		mov	A,251
+E837  22           		ret
+E838  89FC         		mov	252,R1
+E83A  E5FC         		mov	A,252
+E83C  22           		ret
+E83D  89FD         		mov	253,R1
+E83F  E5FD         		mov	A,253
+E841  22           		ret
+E842  89FE         		mov	254,R1
+E844  E5FE         		mov	A,254
+E846  22           		ret
+E847  89FF         		mov	255,R1
+E849  E5FF         		mov	A,255
+E84B  22           		ret
+                   
+                   ;----------------------------------------------------------------------------
+                   
+                   
+                   ;============================================================================
+                   ;  RELOGIO (RTC DS1307 / DS3231, endereco I2C 68h) e LCD (PCF8574)
+                   ;============================================================================
+                   lcdadr		equ	19H			;endereco I2C (8 bits, ja deslocado) do backpack
+                   lcdrow		equ	1AH			;linha atual do cursor
+                   lcdcol		equ	1BH			;coluna atual do cursor
+                   lcdcols		equ	1CH			;colunas do LCD (16 ou 20)
+                   lcdrows		equ	1DH			;linhas do LCD (2 ou 4)
+                   lcdem		equ	1EH			;mascara do sinal E em uso: 04h (E) ou 02h (E2, 2o controlador do 40x4)
+                   lcdtyp		equ	1FH			;1 = LCD 40x4 (dois controladores; E2 ligado ao bit RW do PCF8574)
+                   
+                   ;----- nucleo I2C (usado pelos comandos novos) ------------------------------
+E84C  D290         i_start:	setb	SDA			;START: SDA cai com SCL alto
+E84E  D291         		setb	SCL
+E850  12E4FF       		lcall	delay
+E853  C290         		clr	SDA
+E855  12E4FF       		lcall	delay
+E858  C291         		clr	SCL
+E85A  22           		ret
+E85B  C290         i_stop:		clr	SDA			;STOP: SDA sobe com SCL alto
+E85D  D291         		setb	SCL
+E85F  12E4FF       		lcall	delay
+E862  D290         		setb	SDA
+E864  12E4FF       		lcall	delay
+E867  22           		ret
+E868  7E08         i_wr:		mov	R6,#8			;envia A; volta C=1 se NAK
+E86A  33           iw1:		rlc	A
+E86B  9290         		mov	SDA,C
+E86D  D291         		setb	SCL
+E86F  12E4FF       		lcall	delay
+E872  C291         		clr	SCL
+E874  DEF4         		djnz	R6,iw1
+E876  D290         		setb	SDA
+E878  D291         		setb	SCL
+E87A  12E4FF       		lcall	delay
+E87D  A290         		mov	C,SDA
+E87F  C291         		clr	SCL
+E881  22           		ret
+E882  7E08         i_rd:		mov	R6,#8			;le um byte em A; R5=1: NAK (ultimo), 0: ACK
+E884  D290         		setb	SDA
+E886  D291         ir1:		setb	SCL
+E888  12E4FF       		lcall	delay
+E88B  A290         		mov	C,SDA
+E88D  33           		rlc	A
+E88E  C291         		clr	SCL
+E890  DEF4         		djnz	R6,ir1
+E892  C0E0         		push	ACC
+E894  ED           		mov	A,R5
+E895  13           		rrc	A
+E896  9290         		mov	SDA,C
+E898  D291         		setb	SCL
+E89A  12E4FF       		lcall	delay
+E89D  C291         		clr	SCL
+E89F  D290         		setb	SDA
+E8A1  D0E0         		pop	ACC
+E8A3  22           		ret
+                   
+                   ;----- RTCR (registrador) variavel  -  le o registrador do relogio ----------
+                   ;      Registradores 0-6 (segundos, minutos, hora, dia da semana, dia, mes,
+                   ;      ano) voltam como numero normal (BCD ja convertido).
+E8A4  8006         rtcr:		sjmp	rtcr0
+E8A6  02E960       rtcr_e:		ljmp	rtcerror
+E8A9  02E95D       rtcr_n:		ljmp	rtcnack
+E8AC  7439         rtcr0:		mov	A,#39H			;argumento entre parenteses
+E8AE  12C030       		lcall	0C030H
+E8B1  7401         		mov	A,#1
+E8B3  12C030       		lcall	0C030H
+E8B6  BB00ED       		cjne	R3,#0,rtcr_e
+E8B9  E9           		mov	A,R1
+E8BA  C3           		clr	C
+E8BB  9440         		subb	A,#40H
+E8BD  50E7         		jnc	rtcr_e
+E8BF  12E84C       		lcall	i_start
+E8C2  74D0         		mov	A,#0D0H			;68h escrita
+E8C4  12E868       		lcall	i_wr
+E8C7  40E0         		jc	rtcr_n
+E8C9  E9           		mov	A,R1
+E8CA  890B         		mov	temp1,R1
+E8CC  12E868       		lcall	i_wr
+E8CF  40D8         		jc	rtcr_n
+E8D1  12E84C       		lcall	i_start
+E8D4  74D1         		mov	A,#0D1H			;68h leitura
+E8D6  12E868       		lcall	i_wr
+E8D9  40CE         		jc	rtcr_n
+E8DB  7D01         		mov	R5,#1
+E8DD  12E882       		lcall	i_rd
+E8E0  FC           		mov	R4,A
+E8E1  12E85B       		lcall	i_stop
+E8E4  E50B         		mov	A,temp1
+E8E6  C3           		clr	C
+E8E7  9407         		subb	A,#7
+E8E9  EC           		mov	A,R4
+E8EA  500F         		jnc	rtcr1			;registradores >= 7: valor cru
+E8EC  FC           		mov	R4,A			;BCD -> binario
+E8ED  C4           		swap	A
+E8EE  540F         		anl	A,#0FH
+E8F0  75F00A       		mov	B,#10
+E8F3  A4           		mul	AB
+E8F4  F5F0         		mov	B,A
+E8F6  EC           		mov	A,R4
+E8F7  540F         		anl	A,#0FH
+E8F9  25F0         		add	A,B
+E8FB  F8           rtcr1:		mov	R0,A
+E8FC  7A00         		mov	R2,#0
+E8FE  749A         		mov	A,#9AH
+E900  12C030       		lcall	0C030H
+E903  7443         		mov	A,#43H
+E905  02C030       		ljmp	0C030H
+                   
+                   ;----- RTCW (registrador) valor  -  grava no relogio ------------------------
+                   ;      Para registradores 0-6 o valor e dado em decimal normal (ex.: RTCW (2) 14).
+E908  8006         rtcw:		sjmp	rtcw0
+E90A  02E960       rtcw_e:		ljmp	rtcerror
+E90D  02E95D       rtcw_n:		ljmp	rtcnack
+E910  7439         rtcw0:		mov	A,#39H
+E912  12C030       		lcall	0C030H
+E915  7401         		mov	A,#1
+E917  12C030       		lcall	0C030H
+E91A  BB00ED       		cjne	R3,#0,rtcw_e
+E91D  E9           		mov	A,R1
+E91E  C3           		clr	C
+E91F  9440         		subb	A,#40H
+E921  50E7         		jnc	rtcw_e
+E923  890B         		mov	temp1,R1
+E925  7439         		mov	A,#39H
+E927  12C030       		lcall	0C030H
+E92A  7401         		mov	A,#1
+E92C  12C030       		lcall	0C030H
+E92F  BB00D8       		cjne	R3,#0,rtcw_e
+E932  E50B         		mov	A,temp1
+E934  C3           		clr	C
+E935  9407         		subb	A,#7
+E937  E9           		mov	A,R1
+E938  5007         		jnc	rtcw1			;registradores >= 7: valor cru
+E93A  75F00A       		mov	B,#10			;binario -> BCD
+E93D  84           		div	AB
+E93E  C4           		swap	A
+E93F  45F0         		orl	A,B
+E941  FC           rtcw1:		mov	R4,A
+E942  12E84C       		lcall	i_start
+E945  74D0         		mov	A,#0D0H
+E947  12E868       		lcall	i_wr
+E94A  40C1         		jc	rtcw_n
+E94C  E50B         		mov	A,temp1
+E94E  12E868       		lcall	i_wr
+E951  40BA         		jc	rtcw_n
+E953  EC           		mov	A,R4
+E954  12E868       		lcall	i_wr
+E957  40B4         		jc	rtcw_n
+E959  12E85B       		lcall	i_stop
+E95C  22           		ret
+                   
+E95D  12E85B       rtcnack:	lcall	i_stop
+E960  7407         rtcerror:	mov	A,#7
+E962  12C030       		lcall	0C030H
+E965  7BE9         		mov	R3,#high rtcerrmsg
+E967  796C         		mov	R1,#low rtcerrmsg
+E969  02E516       		ljmp	error
+E96C  4552524F..   rtcerrmsg:	db	'ERROR: RTC NOT FOUND OR BAD ARGUMENT'
+E990  22           		db	22H
+                   
+                   ;----- LCD HD44780 em 4 bits via PCF8574 (P0=RS P1=RW P2=E P3=luz P4-7=D4-D7)
+E991  FA           lcd_pcf:	mov	R2,A			;envia o byte A ao PCF8574
+E992  12E84C       		lcall	i_start
+E995  E519         		mov	A,lcdadr
+E997  12E868       		lcall	i_wr
+E99A  EA           		mov	A,R2
+E99B  12E868       		lcall	i_wr
+E99E  12E85B       		lcall	i_stop
+E9A1  EA           		mov	A,R2			;devolve A intacto
+E9A2  22           		ret
+E9A3  4408         lcd_nib:	orl	A,#08H			;luz ligada
+E9A5  4C           		orl	A,R4			;RS
+E9A6  12E991       		lcall	lcd_pcf			;E=0
+E9A9  451E         		orl	A,lcdem			;E=1  (E ou E2)
+E9AB  12E991       		lcall	lcd_pcf
+E9AE  54F9         		anl	A,#0F9H			;E=0 (limpa E e E2; A foi preservado pelo R2)
+E9B0  02E991       		ljmp	lcd_pcf
+E9B3  FB           lcd_send:	mov	R3,A			;A = byte, R4 = RS (0 comando, 1 dado)
+E9B4  54F0         		anl	A,#0F0H
+E9B6  12E9A3       		lcall	lcd_nib
+E9B9  EB           		mov	A,R3
+E9BA  C4           		swap	A
+E9BB  54F0         		anl	A,#0F0H
+E9BD  12E9A3       		lcall	lcd_nib
+E9C0  7F04         lcd_wait:	mov	R7,#4			;~2 ms (suficiente ate para CLS)
+E9C2  7E00         lw1:		mov	R6,#0
+E9C4  DEFE         lw2:		djnz	R6,lw2
+E9C6  DFFA         		djnz	R7,lw1
+E9C8  22           		ret
+E9C9  7C00         lcd_cmd:	mov	R4,#0
+E9CB  02E9B3       		ljmp	lcd_send
+E9CE  7C01         lcd_dat:	mov	R4,#1
+E9D0  02E9B3       		ljmp	lcd_send
+                   
+                   ;----- LCDINIT (endereco) colunas  -  inicia o LCD e liga PRINT ao LCD via UO 1
+                   ;      Ex.: LCDINIT (0X27) 1602    (endereco 27h ou 3Fh; tipo 1602, 2002, 2004 ou 4002)
+                   ;      (a forma antiga LCDINIT (0X27) 16 continua valendo: 16 ou 20 colunas)
+E9D3  8003         lcdinit:		sjmp	lcdinit0
+E9D5  02EA71       lcdi_e:		ljmp	lcderr
+E9D8  7439         lcdinit0:		mov	A,#39H
+E9DA  12C030       		lcall	0C030H
+E9DD  7401         		mov	A,#1
+E9DF  12C030       		lcall	0C030H
+E9E2  BB00F0       		cjne	R3,#0,lcdi_e
+E9E5  E9           		mov	A,R1
+E9E6  60ED         		jz	lcdi_e
+E9E8  20E7EA       		jb	Acc.7,lcdi_e
+E9EB  C3           		clr	C
+E9EC  33           		rlc	A			;endereco de 7 para 8 bits
+E9ED  F519         		mov	lcdadr,A
+E9EF  7439         		mov	A,#39H
+E9F1  12C030       		lcall	0C030H
+E9F4  7401         		mov	A,#1
+E9F6  12C030       		lcall	0C030H
+E9F9  891C         		mov	lcdcols,R1
+E9FB  751D02       		mov	lcdrows,#2
+E9FE  751F00       		mov	lcdtyp,#0
+EA01  751E04       		mov	lcdem,#04H
+EA04  EB           		mov	A,R3
+EA05  603B         		jz	li00			;forma antiga: so o numero de colunas
+EA07  EB           		mov	A,R3			;tipo = colunas*100+linhas: 1602 2002 2004 4002
+EA08  B40609       		cjne	A,#06H,lt2
+EA0B  E9           		mov	A,R1
+EA0C  B44230       		cjne	A,#42H,lcdi_f		;1602 = 0642h
+EA0F  751C10       		mov	lcdcols,#16
+EA12  8034         		sjmp	li0
+EA14  B40711       lt2:		cjne	A,#07H,lt3
+EA17  E9           		mov	A,R1
+EA18  751C14       		mov	lcdcols,#20
+EA1B  B4D202       		cjne	A,#0D2H,lt2b		;2002 = 07D2h
+EA1E  8028         		sjmp	li0
+EA20  B4D41C       lt2b:		cjne	A,#0D4H,lcdi_f		;2004 = 07D4h
+EA23  751D04       		mov	lcdrows,#4
+EA26  8020         		sjmp	li0
+EA28  B40F14       lt3:		cjne	A,#0FH,lcdi_f
+EA2B  E9           		mov	A,R1
+EA2C  751C28       		mov	lcdcols,#40
+EA2F  B4A202       		cjne	A,#0A2H,lt4		;4002 = 0FA2h
+EA32  8014         		sjmp	li0
+EA34  B4A408       lt4:		cjne	A,#0A4H,lcdi_f		;4004 = 0FA4h: dois controladores
+EA37  751D04       		mov	lcdrows,#4
+EA3A  751F01       		mov	lcdtyp,#1
+EA3D  8009         		sjmp	li0
+EA3F  02EA71       lcdi_f:		ljmp	lcderr
+EA42  B91403       li00:		cjne	R1,#20,li0
+EA45  751D04       		mov	lcdrows,#4
+EA48  7D19         li0:		mov	R5,#25			;espera >40 ms apos ligar
+EA4A  12E9C0       li1:		lcall	lcd_wait
+EA4D  DDFB         		djnz	R5,li1
+EA4F  12EA95       		lcall	lcd_hwinit		;inicia o controlador 1 (E)
+EA52  E51F         		mov	A,lcdtyp
+EA54  6009         		jz	li9
+EA56  751E02       		mov	lcdem,#02H		;40x4: inicia tambem o controlador 2 (E2)
+EA59  12EA95       		lcall	lcd_hwinit
+EA5C  751E04       		mov	lcdem,#04H
+                   li9:
+EA5F  12EABE       		lcall	lcdclr
+EA62  907F30       		mov	dptr,#7F30H		;instala LJMP lcdout em 7F30H (UO 1)
+EA65  7402         		mov	A,#02H
+EA67  F0           		movx	@dptr,A
+EA68  A3           		inc	dptr
+EA69  74EB         		mov	A,#high lcdout
+EA6B  F0           		movx	@dptr,A
+EA6C  A3           		inc	dptr
+EA6D  7446         		mov	A,#low lcdout
+EA6F  F0           		movx	@dptr,A
+EA70  22           		ret
+EA71  7407         lcderr:		mov	A,#7
+EA73  12C030       		lcall	0C030H
+EA76  7BEA         		mov	R3,#high lcderrmsg
+EA78  797D         		mov	R1,#low lcderrmsg
+EA7A  02E516       		ljmp	error
+EA7D  4552524F..   lcderrmsg:	db	'ERROR: BAD LCD ARGUMENT'
+EA94  22           		db	22H
+                   
+                   lcd_hwinit:
+EA95  7C00         		mov	R4,#0
+EA97  7D03         		mov	R5,#3
+EA99  7430         li2:		mov	A,#30H			;modo 8 bits, tres vezes
+EA9B  12E9A3       		lcall	lcd_nib
+EA9E  12E9C0       		lcall	lcd_wait
+EAA1  12E9C0       		lcall	lcd_wait
+EAA4  DDF3         		djnz	R5,li2
+EAA6  7420         		mov	A,#20H			;passa para 4 bits
+EAA8  12E9A3       		lcall	lcd_nib
+EAAB  12E9C0       		lcall	lcd_wait
+EAAE  7428         		mov	A,#28H			;4 bits, 2 linhas, 5x8
+EAB0  12E9C9       		lcall	lcd_cmd
+EAB3  740C         		mov	A,#0CH			;display ligado, sem cursor
+EAB5  12E9C9       		lcall	lcd_cmd
+EAB8  7406         		mov	A,#06H			;cursor anda para a direita
+EABA  12E9C9       		lcall	lcd_cmd
+EABD  22           		ret
+                   
+EABE  E51F         lcdclr:		mov	A,lcdtyp
+EAC0  600B         		jz	lcl1
+EAC2  751E02       		mov	lcdem,#02H		;40x4: limpa o 2o controlador tambem
+EAC5  7401         		mov	A,#01H
+EAC7  12E9C9       		lcall	lcd_cmd
+EACA  751E04       		mov	lcdem,#04H
+EACD  7401         lcl1:		mov	A,#01H
+EACF  12E9C9       		lcall	lcd_cmd
+EAD2  751A00       		mov	lcdrow,#0
+EAD5  751B00       		mov	lcdcol,#0
+EAD8  22           		ret
+EAD9  02EABE       lcdcls:		ljmp	lcdclr
+                   
+                   ;----- posiciona o cursor: R1 = linha (0..3), R2 = coluna ----------------------
+EADC  E9           lcd_goto2:	mov	A,R1
+EADD  F51A         		mov	lcdrow,A
+EADF  8A1B         		mov	lcdcol,R2
+EAE1  E51F         		mov	A,lcdtyp
+EAE3  600E         		jz	lg1
+EAE5  751E04       		mov	lcdem,#04H		;40x4: linhas 0-1 no controlador 1, 2-3 no controlador 2
+EAE8  E9           		mov	A,R1
+EAE9  30E103       		jnb	Acc.1,lg0
+EAEC  751E02       		mov	lcdem,#02H
+EAEF  5401         lg0:		anl	A,#1
+EAF1  8001         		sjmp	lg2
+EAF3  E9           lg1:		mov	A,R1
+EAF4  90EAFF       lg2:		mov	dptr,#rowtab
+EAF7  93           		movc	A,@A+dptr		;endereco DDRAM do inicio da linha
+EAF8  251B         		add	A,lcdcol
+EAFA  4480         		orl	A,#80H
+EAFC  02E9C9       		ljmp	lcd_cmd
+EAFF  00401454     rowtab:		db	00H,40H,14H,54H		;16x2 e 20x4
+                   
+                   ;----- LCDPOS (linha) coluna  -  linha 0..3, coluna 0..19 --------------------
+EB03  8003         lcdpos:		sjmp	lpos0
+EB05  02EA71       lpos_e:		ljmp	lcderr
+EB08  7439         lpos0:		mov	A,#39H
+EB0A  12C030       		lcall	0C030H
+EB0D  7401         		mov	A,#1
+EB0F  12C030       		lcall	0C030H
+EB12  BB00F0       		cjne	R3,#0,lpos_e
+EB15  890B         		mov	temp1,R1
+EB17  7439         		mov	A,#39H
+EB19  12C030       		lcall	0C030H
+EB1C  7401         		mov	A,#1
+EB1E  12C030       		lcall	0C030H
+EB21  BB00E1       		cjne	R3,#0,lpos_e
+EB24  E9           		mov	A,R1
+EB25  FA           		mov	R2,A
+EB26  A90B         		mov	R1,temp1
+EB28  E9           		mov	A,R1
+EB29  C3           		clr	C
+EB2A  9404         		subb	A,#4
+EB2C  50D7         		jnc	lpos_e
+EB2E  80AC         		sjmp	lcd_goto2
+                   
+                   ;----- LCDCHR codigo  -  escreve um caractere (codigo ASCII) ------------------
+EB30  8003         lcdchr:		sjmp	lcdchr0
+EB32  02EA71       lcdc_e:		ljmp	lcderr
+EB35  7439         lcdchr0:		mov	A,#39H
+EB37  12C030       		lcall	0C030H
+EB3A  7401         		mov	A,#1
+EB3C  12C030       		lcall	0C030H
+EB3F  BB00F0       		cjne	R3,#0,lcdc_e
+EB42  E9           		mov	A,R1
+EB43  02EB46       		ljmp	lcdout
+                   
+                   ;----- lcdout: chamado pelo BASIC (UO 1) para cada caractere do PRINT ---------
+                   ;      CR volta ao inicio da proxima linha; LF e ignorado; FF limpa a tela.
+EB46  C0D0         lcdout:		push	PSW			;preserva tudo que o BASIC possa estar usando
+EB48  C0F0         		push	B
+EB4A  C082         		push	DPL
+EB4C  C083         		push	DPH
+EB4E  C000         		push	00H
+EB50  C001         		push	01H
+EB52  C002         		push	02H
+EB54  C003         		push	03H
+EB56  C004         		push	04H
+EB58  C005         		push	05H
+EB5A  C006         		push	06H
+EB5C  C007         		push	07H
+EB5E  12EB7A       		lcall	lcdout0
+EB61  D007         		pop	07H
+EB63  D006         		pop	06H
+EB65  D005         		pop	05H
+EB67  D004         		pop	04H
+EB69  D003         		pop	03H
+EB6B  D002         		pop	02H
+EB6D  D001         		pop	01H
+EB6F  D000         		pop	00H
+EB71  D083         		pop	DPH
+EB73  D082         		pop	DPL
+EB75  D0F0         		pop	B
+EB77  D0D0         		pop	PSW
+EB79  22           		ret
+EB7A  B40A01       lcdout0:		cjne	A,#0AH,lo1
+EB7D  22           		ret
+EB7E  B40D0D       lo1:		cjne	A,#0DH,lo2
+EB81  E51A         		mov	A,lcdrow
+EB83  04           		inc	A
+EB84  B51D01       		cjne	A,lcdrows,lo1b
+EB87  E4           		clr	A
+EB88  F9           lo1b:		mov	R1,A
+EB89  7A00         		mov	R2,#0
+EB8B  02EADC       		ljmp	lcd_goto2
+EB8E  B40C03       lo2:		cjne	A,#0CH,lo3
+EB91  02EABE       		ljmp	lcdclr
+EB94  C0E0         lo3:		push	ACC
+EB96  E51B         		mov	A,lcdcol
+EB98  B51C00       		cjne	A,lcdcols,lo3a		;chegou ao fim da linha: vai para a proxima
+EB9B  400D         lo3a:		jc	lo4
+EB9D  E51A         		mov	A,lcdrow
+EB9F  04           		inc	A
+EBA0  B51D01       		cjne	A,lcdrows,lo3b
+EBA3  E4           		clr	A
+EBA4  F9           lo3b:		mov	R1,A
+EBA5  7A00         		mov	R2,#0
+EBA7  12EADC       		lcall	lcd_goto2
+EBAA  D0E0         lo4:		pop	ACC
+EBAC  051B         		inc	lcdcol
+EBAE  02E9CE       		ljmp	lcd_dat
+                   
+                   		end
+                   
+
+SIMBOLOS
+ACKOK                    CODE   E4D0
+BUSY                     EQU    0004
+DELAY                    CODE   E4FF
+DO_SFR                   CODE   E5AF
+ERROR                    CODE   E516
+I2CERRMSG                CODE   E521
+I2CERROR                 CODE   E50D
+I2CGET                   CODE   E4D3
+I2CPUT                   CODE   E49D
+I2CSTART                 CODE   E479
+I2CSTOP                  CODE   E48F
+IR1                      CODE   E886
+ISHIGH                   CODE   E489
+IW1                      CODE   E86A
+I_RD                     CODE   E882
+I_START                  CODE   E84C
+I_STOP                   CODE   E85B
+I_WR                     CODE   E868
+LCDADR                   EQU    0019
+LCDCHR                   CODE   EB30
+LCDCHR0                  CODE   EB35
+LCDCLR                   CODE   EABE
+LCDCLS                   CODE   EAD9
+LCDCOL                   EQU    001B
+LCDCOLS                  EQU    001C
+LCDC_E                   CODE   EB32
+LCDEM                    EQU    001E
+LCDERR                   CODE   EA71
+LCDERRMSG                CODE   EA7D
+LCDINIT                  CODE   E9D3
+LCDINIT0                 CODE   E9D8
+LCDI_E                   CODE   E9D5
+LCDI_F                   CODE   EA3F
+LCDOUT                   CODE   EB46
+LCDOUT0                  CODE   EB7A
+LCDPOS                   CODE   EB03
+LCDROW                   EQU    001A
+LCDROWS                  EQU    001D
+LCDTYP                   EQU    001F
+LCD_CMD                  CODE   E9C9
+LCD_DAT                  CODE   E9CE
+LCD_GOTO2                CODE   EADC
+LCD_HWINIT               CODE   EA95
+LCD_NIB                  CODE   E9A3
+LCD_PCF                  CODE   E991
+LCD_SEND                 CODE   E9B3
+LCD_WAIT                 CODE   E9C0
+LCL1                     CODE   EACD
+LG0                      CODE   EAEF
+LG1                      CODE   EAF3
+LG2                      CODE   EAF4
+LI0                      CODE   EA48
+LI00                     CODE   EA42
+LI1                      CODE   EA4A
+LI2                      CODE   EA99
+LI9                      CODE   EA5F
+LO1                      CODE   EB7E
+LO1B                     CODE   EB88
+LO2                      CODE   EB8E
+LO3                      CODE   EB94
+LO3A                     CODE   EB9B
+LO3B                     CODE   EBA4
+LO4                      CODE   EBAA
+LPOS0                    CODE   EB08
+LPOS_E                   CODE   EB05
+LT2                      CODE   EA14
+LT2B                     CODE   EA20
+LT3                      CODE   EA28
+LT4                      CODE   EA34
+LW1                      CODE   E9C2
+LW2                      CODE   E9C4
+NACK                     EQU    0008
+QUIT                     CODE   E50C
+RDSFR                    CODE   E55F
+READ                     CODE   E4D5
+ROWTAB                   CODE   EAFF
+RTCERRMSG                CODE   E96C
+RTCERROR                 CODE   E960
+RTCNACK                  CODE   E95D
+RTCR                     CODE   E8A4
+RTCR0                    CODE   E8AC
+RTCR1                    CODE   E8FB
+RTCR_E                   CODE   E8A6
+RTCR_N                   CODE   E8A9
+RTCW                     CODE   E908
+RTCW0                    CODE   E910
+RTCW1                    CODE   E941
+RTCW_E                   CODE   E90A
+RTCW_N                   CODE   E90D
+SCL                      BIT    0091
+SCLHIGH                  CODE   E500
+SDA                      BIT    0090
+SEND                     CODE   E4AD
+SETSCL                   CODE   E502
+SETSDA                   CODE   E47E
+SFRERRMSG                CODE   E53C
+SFRERROR                 CODE   E554
+SFRGETTAB                CODE   E5CE
+SFRPUTTAB                CODE   E5CC
+STATUS                   EQU    0018
+TEMP1                    EQU    000B
+TOKENTABLE               CODE   E418
+TOUT                     EQU    0002
+VECTORTABLE              CODE   E400
+WRSFR                    CODE   E587
+XBIT                     BIT    002D
