@@ -1,0 +1,1873 @@
+	ORG	0000H
+	MOV	SP,#60H
+	LCALL	sdinit
+	MOV	DPTR,#7FF0H
+	MOV	A,R7
+	MOVX	@DPTR,A
+	JNZ	fim
+	LCALL	mount
+	MOV	DPTR,#7FF1H
+	MOV	A,R7
+	MOVX	@DPTR,A
+	JNZ	fim
+	MOV	DPTR,#7FF4H
+	MOVX	A,@DPTR
+	MOV	R2,A
+	CJNE	R2,#1,h2
+	LCALL	savefile
+	SJMP	hr
+h2:	CJNE	R2,#2,h3
+	LCALL	killfile
+	SJMP	hr
+h3:	CJNE	R2,#3,h4
+	LCALL	loadfile
+	SJMP	hr
+h4:	LCALL	files
+hr:	MOV	DPTR,#7FF2H
+	MOV	A,R7
+	MOVX	@DPTR,A
+fim:	MOV	DPTR,#7FF3H
+	MOV	A,#0A5H
+	MOVX	@DPTR,A
+fim2:	SJMP	fim2
+pc:	MOV	SBUF,A
+	JNB	TI,$
+	CLR	TI
+	RET
+
+; ===================== SD/FAT - nucleo =====================
+SCK	BIT	92H
+MOSI	BIT	93H
+MISO	BIT	94H
+CS	BIT	0B3H
+BUF	EQU	7D00H
+LBA	EQU	7F40H
+SDHC	EQU	7F44H
+CNT	EQU	7F45H
+FTYPE	EQU	7F46H
+SPC	EQU	7F47H
+NFATS	EQU	7F48H
+DIRIDX	EQU	7F49H
+CURSC	EQU	7F4AH
+MNTOK	EQU	7F4BH
+FATLBA	EQU	7F4CH
+FATSZ	EQU	7F50H
+ROOTLBA	EQU	7F54H
+DATALBA	EQU	7F58H
+ROOTCL	EQU	7F5CH
+CURCL	EQU	7F60H
+CURLBA	EQU	7F64H
+DLEFT	EQU	7F68H
+RSECS	EQU	7F6CH
+FCLUS	EQU	7F70H
+FSIZE	EQU	7F74H
+NAME	EQU	7F78H
+FOFF	EQU	7F83H
+PART	EQU	7F84H
+CARG	EQU	7F88H
+DIRSEC	EQU	7F8CH
+DIRFI	EQU	7F90H
+DEST	EQU	7F91H
+FREECL	EQU	7F93H
+LASTCL	EQU	7F97H
+T1	EQU	7F9BH
+T2	EQU	7F9FH
+
+; ---------- 32 bits: big-endian em XRAM, R4..R7 (R4=MSB) ----------
+ld32:	MOVX	A,@DPTR
+	MOV	R4,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R5,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R6,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R7,A
+	RET
+st32:	MOV	A,R4
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R5
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R6
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R7
+	MOVX	@DPTR,A
+	RET
+; le 4 bytes little-endian de (DPTR) para R4..R7
+ldle32:	MOVX	A,@DPTR
+	MOV	R7,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R6,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R5,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R4,A
+	RET
+ldle16:	MOVX	A,@DPTR
+	MOV	R7,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R6,A
+	MOV	R5,#0
+	MOV	R4,#0
+	RET
+; R4..R7 += (DPTR)
+add32m:	INC	DPTR
+	INC	DPTR
+	INC	DPTR
+	MOVX	A,@DPTR
+	ADD	A,R7
+	MOV	R7,A
+	DEC	DPL
+	MOVX	A,@DPTR
+	ADDC	A,R6
+	MOV	R6,A
+	DEC	DPL
+	MOVX	A,@DPTR
+	ADDC	A,R5
+	MOV	R5,A
+	DEC	DPL
+	MOVX	A,@DPTR
+	ADDC	A,R4
+	MOV	R4,A
+	RET
+; R4..R7 -= (DPTR); C=1 se houve emprestimo
+sub32m:	INC	DPTR
+	INC	DPTR
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R3,A
+	CLR	C
+	MOV	A,R7
+	SUBB	A,R3
+	MOV	R7,A
+	DEC	DPL
+	MOVX	A,@DPTR
+	MOV	R3,A
+	MOV	A,R6
+	SUBB	A,R3
+	MOV	R6,A
+	DEC	DPL
+	MOVX	A,@DPTR
+	MOV	R3,A
+	MOV	A,R5
+	SUBB	A,R3
+	MOV	R5,A
+	DEC	DPL
+	MOVX	A,@DPTR
+	MOV	R3,A
+	MOV	A,R4
+	SUBB	A,R3
+	MOV	R4,A
+	RET
+shr32:	CLR	C
+	MOV	A,R4
+	RRC	A
+	MOV	R4,A
+	MOV	A,R5
+	RRC	A
+	MOV	R5,A
+	MOV	A,R6
+	RRC	A
+	MOV	R6,A
+	MOV	A,R7
+	RRC	A
+	MOV	R7,A
+	RET
+inc32:	INC	R7
+	MOV	A,R7
+	JNZ	i32x
+	INC	R6
+	MOV	A,R6
+	JNZ	i32x
+	INC	R5
+	MOV	A,R5
+	JNZ	i32x
+	INC	R4
+i32x:	RET
+dec32:	CLR	C
+	MOV	A,R7
+	SUBB	A,#1
+	MOV	R7,A
+	MOV	A,R6
+	SUBB	A,#0
+	MOV	R6,A
+	MOV	A,R5
+	SUBB	A,#0
+	MOV	R5,A
+	MOV	A,R4
+	SUBB	A,#0
+	MOV	R4,A
+	RET
+shl32:	CLR	C
+	MOV	A,R7
+	RLC	A
+	MOV	R7,A
+	MOV	A,R6
+	RLC	A
+	MOV	R6,A
+	MOV	A,R5
+	RLC	A
+	MOV	R5,A
+	MOV	A,R4
+	RLC	A
+	MOV	R4,A
+	RET
+; Z (A=0) se R4..R7 = 0
+isz32:	MOV	A,R4
+	ORL	A,R5
+	ORL	A,R6
+	ORL	A,R7
+	RET
+; LBA := R4..R7
+setlba:	MOV	DPTR,#LBA
+	LJMP	st32
+setbuf:	MOV	DPTR,#DEST
+	MOV	A,#HIGH BUF
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,#LOW BUF
+	MOVX	@DPTR,A
+	RET
+
+; ---------- SPI ----------
+spibyte: MOV	R6,#8
+sb1:	RLC	A
+	MOV	MOSI,C
+	SETB	SCK
+	MOV	C,MISO
+	XCH	A,R5
+	RLC	A
+	XCH	A,R5
+	CLR	SCK
+	DJNZ	R6,sb1
+	MOV	A,R5
+	RET
+
+; R4=cmd, CARG=arg, R3=crc -> R7=R1
+sdcmd:	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	A,R4
+	ORL	A,#40H
+	LCALL	spibyte
+	MOV	DPTR,#CARG
+	MOVX	A,@DPTR
+	LCALL	spibyte
+	INC	DPTR
+	MOVX	A,@DPTR
+	LCALL	spibyte
+	INC	DPTR
+	MOVX	A,@DPTR
+	LCALL	spibyte
+	INC	DPTR
+	MOVX	A,@DPTR
+	LCALL	spibyte
+	MOV	A,R3
+	LCALL	spibyte
+	MOV	R2,#16
+sc1:	MOV	A,#0FFH
+	LCALL	spibyte
+	JNB	ACC.7,sc2
+	DJNZ	R2,sc1
+sc2:	MOV	R7,A
+	RET
+; CARG := R0..R3 (R0=MSB)
+setarg:	MOV	DPTR,#CARG
+	MOV	A,R0
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R1
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R2
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R3
+	MOVX	@DPTR,A
+	RET
+
+; R7=0 ok 1 sem cartao 2 CMD8 3 timeout ACMD41
+sdinit:	SETB	CS
+	CLR	SCK
+	SETB	MOSI
+	SETB	MISO
+	MOV	R2,#10
+si1:	MOV	A,#0FFH
+	LCALL	spibyte
+	DJNZ	R2,si1
+	CLR	CS
+	MOV	R0,#0
+	MOV	R1,#0
+	MOV	R2,#0
+	MOV	R3,#0
+	LCALL	setarg
+	MOV	R4,#0
+	MOV	R3,#95H
+	LCALL	sdcmd
+	MOV	A,R7
+	XRL	A,#1
+	JZ	si0
+	MOV	R7,#1
+	LJMP	sierr
+si0:	MOV	R0,#0
+	MOV	R1,#0
+	MOV	R2,#1
+	MOV	R3,#0AAH
+	LCALL	setarg
+	MOV	R4,#8
+	MOV	R3,#87H
+	LCALL	sdcmd
+	MOV	A,R7
+	XRL	A,#1
+	JZ	si0b
+	MOV	R7,#2
+	LJMP	sierr
+si0b:	MOV	R2,#4
+si2:	MOV	A,#0FFH
+	LCALL	spibyte
+	DJNZ	R2,si2
+	MOV	DPTR,#CNT
+	CLR	A
+	MOVX	@DPTR,A
+si3:	MOV	R0,#0
+	MOV	R1,#0
+	MOV	R2,#0
+	MOV	R3,#0
+	LCALL	setarg
+	MOV	R4,#55
+	MOV	R3,#65H
+	LCALL	sdcmd
+	MOV	R0,#40H
+	MOV	R1,#0
+	MOV	R2,#0
+	MOV	R3,#0
+	LCALL	setarg
+	MOV	R4,#41
+	MOV	R3,#77H
+	LCALL	sdcmd
+	MOV	A,R7
+	JZ	si4
+	MOV	DPTR,#CNT
+	MOVX	A,@DPTR
+	INC	A
+	MOVX	@DPTR,A
+	JNZ	si3
+	MOV	R7,#3
+	LJMP	sierr
+si4:	MOV	R0,#0
+	MOV	R1,#0
+	MOV	R2,#0
+	MOV	R3,#0
+	LCALL	setarg
+	MOV	R4,#58
+	MOV	R3,#0FDH
+	LCALL	sdcmd
+	MOV	A,#0FFH
+	LCALL	spibyte
+	ANL	A,#40H
+	MOV	DPTR,#SDHC
+	MOVX	@DPTR,A
+	MOV	R2,#3
+si5:	MOV	A,#0FFH
+	LCALL	spibyte
+	DJNZ	R2,si5
+	SETB	CS
+	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	R7,#0
+	RET
+sierr:	SETB	CS
+	RET
+
+; LBA -> CARG (SDSC: x512)
+lba2arg: MOV	DPTR,#LBA
+	LCALL	ld32
+	MOV	DPTR,#SDHC
+	MOVX	A,@DPTR
+	JNZ	la1
+	MOV	A,R5
+	MOV	R4,A
+	MOV	A,R6
+	MOV	R5,A
+	MOV	A,R7
+	MOV	R6,A
+	MOV	R7,#0
+	LCALL	shl32
+la1:	MOV	DPTR,#CARG
+	LJMP	st32
+
+; le setor LBA para (DEST). R7=0 ok
+rdsec:	LCALL	lba2arg
+	CLR	CS
+	MOV	R4,#17
+	MOV	R3,#0FFH
+	LCALL	sdcmd
+	MOV	A,R7
+	JNZ	rd9
+	MOV	R2,#0
+	MOV	R3,#0
+rd1:	MOV	A,#0FFH
+	LCALL	spibyte
+	CJNE	A,#0FEH,rd2
+	SJMP	rd3
+rd2:	DJNZ	R2,rd1
+	DJNZ	R3,rd1
+	MOV	R7,#2
+	SETB	CS
+	RET
+rd3:	MOV	DPTR,#DEST
+	MOVX	A,@DPTR
+	MOV	R0,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	DPL,A
+	MOV	DPH,R0
+	MOV	R2,#0
+	MOV	R3,#2
+rd4:	MOV	A,#0FFH
+	LCALL	spibyte
+	MOVX	@DPTR,A
+	INC	DPTR
+	DJNZ	R2,rd4
+	DJNZ	R3,rd4
+	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	A,#0FFH
+	LCALL	spibyte
+	SETB	CS
+	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	R7,#0
+	RET
+rd9:	SETB	CS
+	MOV	R7,#1
+	RET
+
+; grava setor LBA a partir de (DEST). R7=0 ok
+wrsec:	LCALL	lba2arg
+	CLR	CS
+	MOV	R4,#24
+	MOV	R3,#0FFH
+	LCALL	sdcmd
+	MOV	A,R7
+	JNZ	wr9
+	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	A,#0FEH
+	LCALL	spibyte
+	MOV	DPTR,#DEST
+	MOVX	A,@DPTR
+	MOV	R0,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	DPL,A
+	MOV	DPH,R0
+	MOV	R2,#0
+	MOV	R3,#2
+wr1:	MOVX	A,@DPTR
+	LCALL	spibyte
+	INC	DPTR
+	DJNZ	R2,wr1
+	DJNZ	R3,wr1
+	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	A,#0FFH
+	LCALL	spibyte
+	ANL	A,#1FH
+	CJNE	A,#5,wr8
+	MOV	R2,#0
+	MOV	R3,#0
+wr2:	MOV	A,#0FFH
+	LCALL	spibyte
+	CJNE	A,#0FFH,wr3
+	SJMP	wr7
+wr3:	DJNZ	R2,wr2
+	DJNZ	R3,wr2
+wr8:	SETB	CS
+	MOV	R7,#2
+	RET
+wr7:	SETB	CS
+	MOV	A,#0FFH
+	LCALL	spibyte
+	MOV	R7,#0
+	RET
+wr9:	SETB	CS
+	MOV	R7,#1
+	RET
+
+; ===================== FAT =====================
+; monta o volume. R7=0 ok; 1 erro SD; 2 sem FAT valida/FAT12
+mount:	LCALL	setbuf
+	CLR	A
+	MOV	DPTR,#LBA
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	MOV	DPTR,#PART
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	LCALL	rdsec
+	MOV	A,R7
+	JZ	mn1
+	MOV	R7,#1
+	RET
+mn1:	MOV	DPTR,#BUF+0BH
+	MOVX	A,@DPTR
+	JNZ	mn2
+	INC	DPTR
+	MOVX	A,@DPTR
+	CJNE	A,#2,mn2
+	SJMP	mn3
+mn2:	MOV	DPTR,#BUF+1C2H		; tipo da 1a particao
+	MOVX	A,@DPTR
+	JNZ	mn2a
+	LJMP	mnbad
+mn2a:	MOV	DPTR,#BUF+1C6H
+	LCALL	ldle32
+	MOV	DPTR,#PART
+	LCALL	st32
+	LCALL	setlba
+	LCALL	rdsec
+	MOV	A,R7
+	JZ	mn2b
+	MOV	R7,#1
+	RET
+mn2b:	MOV	DPTR,#BUF+0BH
+	MOVX	A,@DPTR
+	JNZ	mnbad
+	INC	DPTR
+	MOVX	A,@DPTR
+	CJNE	A,#2,mnbad
+mn3:	MOV	DPTR,#BUF+0DH		; setores por cluster
+	MOVX	A,@DPTR
+	JZ	mnbad
+	MOV	DPTR,#SPC
+	MOVX	@DPTR,A
+	MOV	DPTR,#BUF+10H
+	MOVX	A,@DPTR
+	JZ	mnbad
+	MOV	DPTR,#NFATS
+	MOVX	@DPTR,A
+	MOV	DPTR,#BUF+0EH		; FATLBA = PART + reservados
+	LCALL	ldle16
+	MOV	DPTR,#PART
+	LCALL	add32m
+	MOV	DPTR,#FATLBA
+	LCALL	st32
+	MOV	DPTR,#BUF+16H		; FATSZ16
+	LCALL	ldle16
+	LCALL	isz32
+	JZ	mn32
+	MOV	DPTR,#FATSZ
+	LCALL	st32
+	MOV	DPTR,#BUF+39H		; "FAT12 "?
+	MOVX	A,@DPTR
+	CJNE	A,#'1',mn16
+	INC	DPTR
+	MOVX	A,@DPTR
+	CJNE	A,#'2',mn16
+mnbad:	MOV	R7,#2
+	RET
+mn16:	MOV	A,#16
+	MOV	DPTR,#FTYPE
+	MOVX	@DPTR,A
+	MOV	DPTR,#BUF+11H		; entradas na raiz /16
+	LCALL	ldle16
+	MOV	R2,#4
+mn16a:	CLR	C
+	MOV	A,R6
+	RRC	A
+	MOV	R6,A
+	MOV	A,R7
+	RRC	A
+	MOV	R7,A
+	DJNZ	R2,mn16a
+	MOV	DPTR,#RSECS
+	LCALL	st32
+	LCALL	fatsum			; R4..R7 = FATLBA + nfats*fatsz
+	MOV	DPTR,#ROOTLBA
+	LCALL	st32
+	MOV	DPTR,#RSECS
+	LCALL	add32m
+	MOV	DPTR,#DATALBA
+	LCALL	st32
+	LCALL	calcmax
+	SJMP	mnok
+mn32:	MOV	DPTR,#BUF+24H
+	LCALL	ldle32
+	MOV	DPTR,#FATSZ
+	LCALL	st32
+	MOV	A,#32
+	MOV	DPTR,#FTYPE
+	MOVX	@DPTR,A
+	MOV	DPTR,#BUF+2CH
+	LCALL	ldle32
+	MOV	DPTR,#ROOTCL
+	LCALL	st32
+	LCALL	fatsum
+	MOV	DPTR,#DATALBA
+	LCALL	st32
+	LCALL	calcmax
+mnok:	MOV	A,#1
+	MOV	DPTR,#MNTOK
+	MOVX	@DPTR,A
+	MOV	R7,#0
+	RET
+; R4..R7 = FATLBA + NFATS*FATSZ
+fatsum:	MOV	DPTR,#FATLBA
+	LCALL	ld32
+	MOV	DPTR,#NFATS
+	MOVX	A,@DPTR
+	MOV	R2,A
+fs1:	MOV	DPTR,#FATSZ
+	LCALL	add32m
+	DJNZ	R2,fs1
+	RET
+
+; CURCL -> R4..R7 = DATALBA + (CURCL-2)*SPC
+cl2lba:	MOV	DPTR,#CURCL
+	LCALL	ld32
+	LCALL	dec32
+	LCALL	dec32
+	MOV	DPTR,#SPC
+	MOVX	A,@DPTR
+	MOV	R2,A
+cl1:	CJNE	R2,#1,cl2
+	SJMP	cl3
+cl2:	LCALL	shl32
+	MOV	A,R2
+	CLR	C
+	RRC	A
+	MOV	R2,A
+	SJMP	cl1
+cl3:	MOV	DPTR,#DATALBA
+	LJMP	add32m
+
+; SFCL -> FOFF/FOFH (deslocamento no setor) e R4..R7 = LBA do setor na FAT1
+SFCL	EQU	7FA7H
+FOFH	EQU	7FA3H
+fatloc:	MOV	DPTR,#SFCL
+	LCALL	ld32
+	MOV	DPTR,#FTYPE
+	MOVX	A,@DPTR
+	CJNE	A,#32,fx16
+	MOV	A,R7			; deslocamento = (n & 7F)*4 (9 bits)
+	ANL	A,#7FH
+	RL	A
+	RL	A
+	MOV	B,A
+	ANL	A,#0FCH
+	MOV	DPTR,#FOFF
+	MOVX	@DPTR,A
+	MOV	A,B
+	ANL	A,#3
+	MOV	DPTR,#FOFH
+	MOVX	@DPTR,A
+	MOV	A,R7			; setor = n >> 7
+	RLC	A
+	MOV	A,R6
+	RLC	A
+	MOV	R7,A
+	MOV	A,R5
+	RLC	A
+	MOV	R6,A
+	MOV	A,R4
+	RLC	A
+	MOV	R5,A
+	MOV	R4,#0
+	SJMP	fx2
+fx16:	MOV	A,R7			; deslocamento = (n & FF)*2
+	CLR	C
+	RLC	A
+	MOV	DPTR,#FOFF
+	MOVX	@DPTR,A
+	CLR	A
+	RLC	A
+	MOV	DPTR,#FOFH
+	MOVX	@DPTR,A
+	MOV	A,R6
+	MOV	R7,A
+	MOV	R6,#0
+	MOV	R5,#0
+	MOV	R4,#0
+fx2:	MOV	DPTR,#FATLBA
+	LJMP	add32m
+
+; CURCL := proximo cluster da cadeia. R7=0 ok, 1 fim/invalido, 2 erro SD
+fatnext: MOV	DPTR,#CURCL
+	LCALL	ld32
+	MOV	DPTR,#SFCL
+	LCALL	st32
+	LCALL	fatloc
+	LCALL	setlba
+	LCALL	setbuf
+	LCALL	rdsec
+	MOV	A,R7
+	JZ	fn3
+	MOV	R7,#2
+	RET
+fn3:	MOV	DPTR,#FOFH
+	MOVX	A,@DPTR
+	ADD	A,#HIGH BUF
+	MOV	R2,A
+	MOV	DPTR,#FOFF
+	MOVX	A,@DPTR
+	MOV	DPL,A
+	MOV	DPH,R2
+	MOV	R2,DPH
+	MOV	R3,DPL
+	MOV	DPTR,#FTYPE
+	MOVX	A,@DPTR
+	MOV	DPH,R2
+	MOV	DPL,R3
+	CJNE	A,#32,fn4
+	LCALL	ldle32
+	MOV	A,R4
+	ANL	A,#0FH
+	MOV	R4,A
+	SJMP	fn5
+fn4:	LCALL	ldle16
+fn5:	LCALL	iseoc
+	JC	fnend
+	MOV	DPTR,#CURCL
+	LCALL	st32
+	MOV	R7,#0
+	RET
+fnend:	MOV	R7,#1
+	RET
+; C=1 se R4..R7 for fim de cadeia ou invalido (<2)
+iseoc:	MOV	A,R6
+	CJNE	A,#0FFH,ie1
+	MOV	A,R7
+	CJNE	A,#0F8H,ie0
+ie0:	JNC	ie9
+ie1:	MOV	A,R4
+	ORL	A,R5
+	ORL	A,R6
+	JNZ	ie8
+	MOV	A,R7
+	CJNE	A,#2,ie2
+ie2:	JC	ie9
+ie8:	CLR	C
+	RET
+ie9:	SETB	C
+	RET
+
+; DPTR := endereco da entrada DIRIDX em BUF
+direntp: MOV	DPTR,#DIRIDX
+	MOVX	A,@DPTR
+	MOV	R0,A
+	ANL	A,#7
+	SWAP	A
+	RL	A
+	MOV	B,A
+	MOV	A,R0
+	RR	A
+	RR	A
+	RR	A
+	ANL	A,#1
+	ADD	A,#HIGH BUF
+	MOV	DPH,A
+	MOV	DPL,B
+	RET
+
+; inicia varredura da raiz, setor 0 em BUF. R7=0 ok
+dirfirst: CLR	A
+	MOV	DPTR,#DIRIDX
+	MOVX	@DPTR,A
+	MOV	DPTR,#CURSC
+	MOVX	@DPTR,A
+	MOV	DPTR,#FTYPE
+	MOVX	A,@DPTR
+	CJNE	A,#32,df16
+	MOV	DPTR,#ROOTCL
+	LCALL	ld32
+	MOV	DPTR,#CURCL
+	LCALL	st32
+	LCALL	cl2lba
+	SJMP	dfrd0
+df16:	MOV	DPTR,#RSECS
+	LCALL	ld32
+	MOV	DPTR,#DLEFT
+	LCALL	st32
+	MOV	DPTR,#ROOTLBA
+	LCALL	ld32
+dfrd0:	MOV	DPTR,#CURLBA
+	LCALL	st32
+dfrd:	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	LCALL	setlba
+	LCALL	setbuf
+	LCALL	rdsec
+	MOV	A,R7
+	JZ	dfz
+	MOV	R7,#2
+dfz:	RET
+; proxima entrada. R7=0 ok, 1 fim, 2 erro
+dirnext: MOV	DPTR,#DIRIDX
+	MOVX	A,@DPTR
+	INC	A
+	MOVX	@DPTR,A
+	CJNE	A,#16,dn1
+	SJMP	dn2
+dn1:	MOV	R7,#0
+	RET
+dn2:	CLR	A
+	MOVX	@DPTR,A
+	MOV	DPTR,#FTYPE
+	MOVX	A,@DPTR
+	CJNE	A,#32,dn16
+	MOV	DPTR,#CURSC
+	MOVX	A,@DPTR
+	INC	A
+	MOVX	@DPTR,A
+	MOV	R2,A
+	MOV	DPTR,#SPC
+	MOVX	A,@DPTR
+	XRL	A,R2
+	JNZ	dninc
+	CLR	A
+	MOV	DPTR,#CURSC
+	MOVX	@DPTR,A
+	LCALL	fatnext
+	MOV	A,R7
+	JZ	dn3
+	RET			; 1 fim, 2 erro
+dn3:	LCALL	cl2lba
+	MOV	DPTR,#CURLBA
+	LCALL	st32
+	LJMP	dfrd
+dn16:	MOV	DPTR,#DLEFT
+	LCALL	ld32
+	LCALL	dec32
+	MOV	DPTR,#DLEFT
+	LCALL	st32
+	LCALL	isz32
+	JNZ	dninc
+	MOV	R7,#1
+	RET
+dninc:	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	LCALL	inc32
+	MOV	DPTR,#CURLBA
+	LCALL	st32
+	LJMP	dfrd
+
+; Entrada atual: A=0 fim da raiz; A=1 ignorar; A=2 valida
+entkind: LCALL	direntp
+	MOVX	A,@DPTR
+	JNZ	ek1
+	RET			; A=0 fim
+ek1:	CJNE	A,#0E5H,ek2
+	MOV	A,#1
+	RET
+ek2:	MOV	A,DPL
+	ADD	A,#11
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	ANL	A,#0FH
+	CJNE	A,#0FH,ek3
+	MOV	A,#1
+	RET
+ek3:	MOVX	A,@DPTR
+	JNB	ACC.3,ek4
+	MOV	A,#1
+	RET
+ek4:	MOV	A,#2
+	RET
+
+; procura NAME na raiz. R7=0 achou (FCLUS,FSIZE,DIRSEC,DIRFI), 1 nao achou, 2 erro SD
+dirfind: LCALL	dirfirst
+	MOV	A,R7
+	JZ	df_l
+	RET
+df_l:	LCALL	entkind
+	JZ	df_nf
+	CJNE	A,#2,df_nx
+	LCALL	cmpname
+	JNZ	df_nx
+	LCALL	getent
+	MOV	R7,#0
+	RET
+df_nx:	LCALL	dirnext
+	MOV	A,R7
+	JZ	df_l
+	CJNE	A,#1,df_er
+df_nf:	MOV	R7,#1
+	RET
+df_er:	MOV	R7,#2
+	RET
+; A=0 se a entrada atual tem o nome NAME
+cmpname: MOV	R1,#0
+cn1:	MOV	DPTR,#NAME
+	MOV	A,R1
+	ADD	A,DPL
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	MOV	R3,A
+	LCALL	direntp
+	MOV	A,R1
+	ADD	A,DPL
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	CJNE	A,03H,cn9
+	INC	R1
+	CJNE	R1,#11,cn1
+	CLR	A
+	RET
+cn9:	MOV	A,#1
+	RET
+; copia dados da entrada atual
+getent:	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#20
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	MOV	R5,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R4,A
+	MOV	DPTR,#FTYPE
+	MOVX	A,@DPTR
+	CJNE	A,#32,ge1
+	SJMP	ge1b
+ge1:	MOV	R4,#0
+	MOV	R5,#0
+ge1b:	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#26
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	MOV	R7,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	R6,A
+	MOV	DPTR,#FCLUS
+	LCALL	st32
+	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#28
+	MOV	DPL,A
+	LCALL	ldle32
+	MOV	DPTR,#FSIZE
+	LCALL	st32
+	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	MOV	DPTR,#DIRSEC
+	LCALL	st32
+	MOV	DPTR,#DIRIDX
+	MOVX	A,@DPTR
+	MOV	DPTR,#DIRFI
+	MOVX	@DPTR,A
+	RET
+
+MAXCL	EQU	7FAFH
+; MAXCL = (setores_totais - (DATALBA-PART)) / SPC + 2  (BPB ainda em BUF)
+calcmax:	MOV	DPTR,#BUF+13H
+	LCALL	ldle16
+	LCALL	isz32
+	JNZ	mc1
+	MOV	DPTR,#BUF+20H
+	LCALL	ldle32
+mc1:	MOV	DPTR,#PART
+	LCALL	add32m
+	MOV	DPTR,#DATALBA
+	LCALL	sub32m
+	MOV	DPTR,#SPC
+	MOVX	A,@DPTR
+	MOV	R2,A
+mc2:	CJNE	R2,#1,mc3
+	SJMP	mc4
+mc3:	LCALL	shr32
+	MOV	A,R2
+	CLR	C
+	RRC	A
+	MOV	R2,A
+	SJMP	mc2
+mc4:	LCALL	inc32
+	LCALL	inc32
+	MOV	DPTR,#MAXCL
+	LJMP	st32
+
+; ===================== FILES / LOAD =====================
+pcrlf:	MOV	A,#13
+	LCALL	pc
+	MOV	A,#10
+	LJMP	pc
+; R4..R7 / 10 -> R4..R7, resto em R3
+div10:	MOV	R2,#32
+	MOV	R3,#0
+dv1:	CLR	C
+	MOV	A,R7
+	RLC	A
+	MOV	R7,A
+	MOV	A,R6
+	RLC	A
+	MOV	R6,A
+	MOV	A,R5
+	RLC	A
+	MOV	R5,A
+	MOV	A,R4
+	RLC	A
+	MOV	R4,A
+	MOV	A,R3
+	RLC	A
+	MOV	R3,A
+	CLR	C
+	SUBB	A,#10
+	JC	dv2
+	MOV	R3,A
+	INC	R7
+dv2:	DJNZ	R2,dv1
+	RET
+pdec32:	MOV	R0,#0
+pd1:	LCALL	div10
+	MOV	A,R3
+	ADD	A,#'0'
+	PUSH	ACC
+	INC	R0
+	LCALL	isz32
+	JNZ	pd1
+pd2:	POP	ACC
+	LCALL	pc
+	DJNZ	R0,pd2
+	RET
+; imprime o nome 8.3 da entrada atual; R2 = colunas
+pname:	MOV	R1,#0
+	MOV	R2,#0
+pn1:	LCALL	direntp
+	MOV	A,R1
+	ADD	A,DPL
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	CJNE	A,#' ',pn2
+	SJMP	pn3
+pn2:	LCALL	pc
+	INC	R2
+	INC	R1
+	CJNE	R1,#8,pn1
+pn3:	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#8
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	CJNE	A,#' ',pn4
+	RET
+pn4:	MOV	A,#'.'
+	LCALL	pc
+	INC	R2
+	MOV	R1,#8
+pn5:	LCALL	direntp
+	MOV	A,R1
+	ADD	A,DPL
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	CJNE	A,#' ',pn6
+	RET
+pn6:	LCALL	pc
+	INC	R2
+	INC	R1
+	CJNE	R1,#11,pn5
+	RET
+
+; lista a raiz. R7=0 ok, 2 erro SD
+files:	LCALL	dirfirst
+	MOV	A,R7
+	JZ	fl1
+	RET
+fl1:	LCALL	entkind
+	JNZ	fl2
+	MOV	R7,#0
+	RET
+fl2:	CJNE	A,#2,flnx
+	LCALL	pname
+fl3:	MOV	A,#' '
+	LCALL	pc
+	INC	R2
+	CJNE	R2,#14,fl3
+	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#11
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	JNB	ACC.4,fl4
+	MOV	A,#'<'
+	LCALL	pc
+	MOV	A,#'D'
+	LCALL	pc
+	MOV	A,#'I'
+	LCALL	pc
+	MOV	A,#'R'
+	LCALL	pc
+	MOV	A,#'>'
+	LCALL	pc
+	SJMP	fl5
+fl4:	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#28
+	MOV	DPL,A
+	LCALL	ldle32
+	LCALL	pdec32
+fl5:	LCALL	pcrlf
+flnx:	LCALL	dirnext
+	MOV	A,R7
+	JZ	fl1
+	CJNE	A,#1,fle
+	MOV	R7,#0
+	RET
+fle:	MOV	R7,#2
+	RET
+
+LDEST	EQU	7FA5H
+setdest: MOV	DPTR,#LDEST
+	MOV	A,#2
+	MOVX	@DPTR,A
+	INC	DPTR
+	CLR	A
+	MOVX	@DPTR,A
+	RET
+
+; carrega o arquivo NAME para 0200h. R7: 0 ok, 1 nao achou, 2 erro SD, 3 grande, 4 invalido
+loadfile: LCALL	dirfind
+	MOV	A,R7
+	JZ	lf1
+	RET
+lfbig:	MOV	R7,#3
+	RET
+lf1:	MOV	DPTR,#FSIZE
+	LCALL	ld32
+	LCALL	isz32
+	JNZ	lf2
+	MOV	R7,#4
+	RET
+lf2:	MOV	A,R4
+	ORL	A,R5
+	JNZ	lfbig
+	MOV	A,R6
+	CJNE	A,#79H,lf3
+	MOV	A,R7
+	JNZ	lfbig
+	SJMP	lfok
+lf3:	JNC	lfbig
+lfok:	MOV	DPTR,#T1
+	LCALL	st32
+	MOV	DPTR,#FCLUS
+	LCALL	ld32
+	MOV	DPTR,#CURCL
+	LCALL	st32
+	LCALL	setdest
+lfcl:	LCALL	cl2lba
+	MOV	DPTR,#CURLBA
+	LCALL	st32
+	CLR	A
+	MOV	DPTR,#CURSC
+	MOVX	@DPTR,A
+lfsec:	MOV	DPTR,#LDEST
+	MOVX	A,@DPTR
+	MOV	R0,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	DPTR,#DEST+1
+	MOVX	@DPTR,A
+	MOV	DPTR,#DEST
+	MOV	A,R0
+	MOVX	@DPTR,A
+	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	LCALL	setlba
+	LCALL	rdsec
+	MOV	A,R7
+	JNZ	lferr
+	MOV	DPTR,#LDEST
+	MOVX	A,@DPTR
+	ADD	A,#2
+	MOVX	@DPTR,A
+	MOV	DPTR,#T1
+	LCALL	ld32
+	CLR	C
+	MOV	A,R6
+	SUBB	A,#2
+	MOV	R6,A
+	MOV	A,R5
+	SUBB	A,#0
+	MOV	R5,A
+	MOV	A,R4
+	SUBB	A,#0
+	MOV	R4,A
+	JC	lfdone
+	LCALL	isz32
+	JZ	lfdone
+	MOV	DPTR,#T1
+	LCALL	st32
+	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	LCALL	inc32
+	MOV	DPTR,#CURLBA
+	LCALL	st32
+	MOV	DPTR,#CURSC
+	MOVX	A,@DPTR
+	INC	A
+	MOVX	@DPTR,A
+	MOV	R2,A
+	MOV	DPTR,#SPC
+	MOVX	A,@DPTR
+	XRL	A,R2
+	JNZ	lfsec
+	LCALL	fatnext
+	MOV	A,R7
+	JZ	lfcl
+	CJNE	A,#1,lferr
+	SJMP	lfbad
+lferr:	LCALL	lfwipe
+	MOV	R7,#2
+	RET
+lfwipe:	MOV	DPTR,#0200H
+	MOV	A,#1
+	MOVX	@DPTR,A
+	RET
+lfdone:	LCALL	proglen
+	MOV	A,R7
+	JNZ	lfbad
+	MOV	DPTR,#PLEN
+	LCALL	ld32
+	MOV	DPTR,#FSIZE
+	LCALL	sub32m
+	LCALL	isz32
+	JNZ	lfbad
+	MOV	R7,#0
+	RET
+lfbad:	LCALL	lfwipe
+	MOV	R7,#4
+	RET
+
+; ===================== ESCRITA: SAVE / KILL =====================
+SFVAL	EQU	7FABH
+OLDCL	EQU	7FB3H
+NEWCL	EQU	7FB7H
+PREV	EQU	7FBBH
+HINT	EQU	7FBFH
+OFS	EQU	7FC3H
+CC	EQU	7FC5H
+FRES	EQU	7FC9H
+FCNT	EQU	7FCAH
+REMS	EQU	7FCBH
+PLEN	EQU	7FCDH
+SRCP	EQU	7FD1H
+OVER	EQU	7FD3H
+; DPTR := BUF + FOFH:FOFF
+fatptr:	MOV	DPTR,#FOFH
+	MOVX	A,@DPTR
+	ADD	A,#HIGH BUF
+	MOV	R2,A
+	MOV	DPTR,#FOFF
+	MOVX	A,@DPTR
+	MOV	DPL,A
+	MOV	DPH,R2
+	RET
+; DPTR := BUF + OFS
+ofsptr:	MOV	DPTR,#OFS
+	MOVX	A,@DPTR
+	ADD	A,#HIGH BUF
+	MOV	R2,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	DPL,A
+	MOV	DPH,R2
+	RET
+
+; FAT[SFCL] := SFVAL em todas as copias da FAT. R7=0 ok, 2 erro
+fatset:	LCALL	fatloc
+	MOV	DPTR,#T2
+	LCALL	st32
+	LCALL	setlba
+	LCALL	setbuf
+	LCALL	rdsec
+	MOV	A,R7
+	JZ	wsa
+	MOV	R7,#2
+	RET
+wsa:	MOV	DPTR,#FTYPE
+	MOVX	A,@DPTR
+	MOV	B,A
+	MOV	DPTR,#SFVAL
+	LCALL	ld32
+	LCALL	fatptr
+	MOV	A,R7
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R6
+	MOVX	@DPTR,A
+	MOV	A,B
+	CJNE	A,#32,wsb
+	INC	DPTR
+	MOV	A,R5
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	ANL	A,#0F0H
+	MOV	R0,A
+	MOV	A,R4
+	ANL	A,#0FH
+	ORL	A,R0
+	MOVX	@DPTR,A
+wsb:	MOV	DPTR,#NFATS
+	MOVX	A,@DPTR
+	MOV	DPTR,#FCNT
+	MOVX	@DPTR,A
+wsc:	MOV	DPTR,#T2
+	LCALL	ld32
+	LCALL	setlba
+	LCALL	setbuf
+	LCALL	wrsec
+	MOV	A,R7
+	JZ	wsd
+	MOV	R7,#2
+	RET
+wsd:	MOV	DPTR,#T2
+	LCALL	ld32
+	MOV	DPTR,#FATSZ
+	LCALL	add32m
+	MOV	DPTR,#T2
+	LCALL	st32
+	MOV	DPTR,#FCNT
+	MOVX	A,@DPTR
+	DEC	A
+	MOVX	@DPTR,A
+	JNZ	wsc
+	MOV	R7,#0
+	RET
+
+; procura cluster livre a partir de HINT. R7=0 achou (CC), 1 cheio, 2 erro
+findfree: MOV	DPTR,#HINT
+	LCALL	ld32
+	MOV	A,R4
+	ORL	A,R5
+	ORL	A,R6
+	JNZ	ff0
+	MOV	A,R7
+	CJNE	A,#2,ff00
+ff00:	JNC	ff0
+	MOV	R7,#2
+ff0:	MOV	DPTR,#CC
+	LCALL	st32
+	MOV	DPTR,#SFCL
+	LCALL	st32
+	LCALL	fatloc
+	MOV	DPTR,#T1
+	LCALL	st32
+	LCALL	setlba
+	LCALL	setbuf
+	LCALL	rdsec
+	MOV	A,R7
+	JZ	ff0a
+	MOV	R7,#2
+	RET
+ff0a:	MOV	DPTR,#FOFH
+	MOVX	A,@DPTR
+	MOV	DPTR,#OFS
+	MOVX	@DPTR,A
+	MOV	DPTR,#FOFF
+	MOVX	A,@DPTR
+	MOV	DPTR,#OFS+1
+	MOVX	@DPTR,A
+ff1:	MOV	DPTR,#CC
+	LCALL	ld32
+	MOV	DPTR,#MAXCL
+	LCALL	sub32m
+	JC	ff1a
+	MOV	R7,#1
+	RET
+ff1a:	MOV	DPTR,#FTYPE
+	MOVX	A,@DPTR
+	MOV	B,A
+	LCALL	ofsptr
+	MOVX	A,@DPTR
+	MOV	R0,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	ORL	A,R0
+	MOV	R0,A
+	MOV	A,B
+	CJNE	A,#32,ff1b
+	INC	DPTR
+	MOVX	A,@DPTR
+	ORL	A,R0
+	MOV	R0,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	ANL	A,#0FH
+	ORL	A,R0
+	MOV	R0,A
+ff1b:	MOV	A,R0
+	JNZ	ff2
+	MOV	R7,#0
+	RET
+ff2:	MOV	A,#2
+	XCH	A,B
+	CJNE	A,#32,ff3
+	MOV	A,#4
+	SJMP	ff4
+ff3:	MOV	A,#2
+ff4:	MOV	R3,A
+	MOV	DPTR,#OFS+1
+	MOVX	A,@DPTR
+	ADD	A,R3
+	MOVX	@DPTR,A
+	MOV	DPTR,#OFS
+	MOVX	A,@DPTR
+	ADDC	A,#0
+	MOVX	@DPTR,A
+	MOV	DPTR,#CC
+	LCALL	ld32
+	LCALL	inc32
+	MOV	DPTR,#CC
+	LCALL	st32
+	MOV	DPTR,#OFS
+	MOVX	A,@DPTR
+	CJNE	A,#2,ff5
+	CLR	A
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	MOV	DPTR,#T1
+	LCALL	ld32
+	LCALL	inc32
+	MOV	DPTR,#T1
+	LCALL	st32
+	LCALL	setlba
+	LCALL	setbuf
+	LCALL	rdsec
+	MOV	A,R7
+	JZ	ff5
+	MOV	R7,#2
+	RET
+ff5:	LJMP	ff1
+
+; libera a cadeia que comeca em CURCL. R7=0 ok, 2 erro
+freechain: MOV	DPTR,#CURCL
+	LCALL	ld32
+	MOV	DPTR,#SFCL
+	LCALL	st32
+	LCALL	fatnext
+	MOV	A,R7
+	MOV	DPTR,#FRES
+	MOVX	@DPTR,A
+	CJNE	A,#2,fc1
+	RET
+fc1:	CLR	A
+	MOV	DPTR,#SFVAL
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	LCALL	fatset
+	MOV	A,R7
+	JZ	fc2
+	RET
+fc2:	MOV	DPTR,#FRES
+	MOVX	A,@DPTR
+	JZ	freechain
+	MOV	R7,#0
+	RET
+
+; PLEN = tamanho do programa BASIC em 0200h incluindo o EOF. R7=0 ok, 3 invalido
+proglen: MOV	DPTR,#0200H
+pl1:	MOVX	A,@DPTR
+	CJNE	A,#1,pl2
+	MOV	A,DPL
+	ADD	A,#1
+	MOV	R7,A
+	MOV	A,DPH
+	ADDC	A,#0FEH
+	MOV	R6,A
+	MOV	R5,#0
+	MOV	R4,#0
+	MOV	DPTR,#PLEN
+	LCALL	st32
+	MOV	R7,#0
+	RET
+pl2:	JZ	plbad
+	ADD	A,DPL
+	MOV	DPL,A
+	JNC	pl3
+	INC	DPH
+pl3:	MOV	A,DPH
+	CJNE	A,#7BH,pl4
+pl4:	JC	pl1
+plbad:	MOV	R7,#3
+	RET
+
+; acha entrada livre na raiz (00 ou E5): DIRSEC/DIRFI. R7=0 ok, 6 raiz cheia, 2 erro
+dirslot: LCALL	dirfirst
+	MOV	A,R7
+	JZ	ds1
+	RET
+ds1:	LCALL	direntp
+	MOVX	A,@DPTR
+	JZ	dsok
+	CJNE	A,#0E5H,dsnx
+dsok:	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	MOV	DPTR,#DIRSEC
+	LCALL	st32
+	MOV	DPTR,#DIRIDX
+	MOVX	A,@DPTR
+	MOV	DPTR,#DIRFI
+	MOVX	@DPTR,A
+	MOV	R7,#0
+	RET
+dsnx:	LCALL	dirnext
+	MOV	A,R7
+	JZ	ds1
+	CJNE	A,#1,dse
+	MOV	R7,#6
+	RET
+dse:	MOV	R7,#2
+	RET
+
+; le DIRSEC em BUF e posiciona DIRIDX=DIRFI. R7=0 ok
+getdirsec: MOV	DPTR,#DIRSEC
+	LCALL	ld32
+	LCALL	setlba
+	LCALL	setbuf
+	LCALL	rdsec
+	MOV	DPTR,#DIRFI
+	MOVX	A,@DPTR
+	MOV	DPTR,#DIRIDX
+	MOVX	@DPTR,A
+	RET
+; grava BUF em DIRSEC. R7=0 ok
+putdirsec: MOV	DPTR,#DIRSEC
+	LCALL	ld32
+	LCALL	setlba
+	LCALL	setbuf
+	LJMP	wrsec
+
+; remove o arquivo NAME. R7=0 ok, 1 nao achou, 2 erro
+killfile: LCALL	dirfind
+	MOV	A,R7
+	JZ	kf1
+	RET
+kf1:	LCALL	getdirsec
+	MOV	A,R7
+	JZ	kf2
+	MOV	R7,#2
+	RET
+kf2:	LCALL	direntp
+	MOV	A,#0E5H
+	MOVX	@DPTR,A
+	LCALL	putdirsec
+	MOV	A,R7
+	JZ	kf3
+	MOV	R7,#2
+	RET
+kf3:	MOV	DPTR,#FCLUS
+	LCALL	ld32
+	MOV	A,R4
+	ORL	A,R5
+	ORL	A,R6
+	JNZ	kf4
+	MOV	A,R7
+	CJNE	A,#2,kf3a
+kf3a:	JC	kf5
+kf4:	MOV	DPTR,#CURCL
+	LCALL	st32
+	LCALL	freechain
+	RET
+kf5:	MOV	R7,#0
+	RET
+
+; grava o programa BASIC (0200h..EOF) em NAME. R7: 0 ok, 2 erro SD, 3 programa invalido, 5 disco cheio, 6 raiz cheia
+savefile: LCALL	proglen
+	MOV	A,R7
+	JZ	sv0
+	RET
+sv0:	LCALL	dirfind
+	MOV	A,R7
+	JNZ	sv1
+	MOV	A,#1
+	MOV	DPTR,#OVER
+	MOVX	@DPTR,A
+	MOV	DPTR,#FCLUS
+	LCALL	ld32
+	MOV	DPTR,#OLDCL
+	LCALL	st32
+	SJMP	sv3
+sv1:	CJNE	A,#1,sv2
+	CLR	A
+	MOV	DPTR,#OVER
+	MOVX	@DPTR,A
+	LCALL	dirslot
+	MOV	A,R7
+	JZ	sv3
+sv2:	RET
+sv3:	MOV	DPTR,#PLEN+2		; setores = (PLEN+511)>>9
+	MOVX	A,@DPTR
+	MOV	R6,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	ADD	A,#0FFH
+	MOV	A,R6
+	ADDC	A,#1
+	CLR	C
+	RRC	A
+	MOV	DPTR,#REMS
+	MOVX	@DPTR,A
+	CLR	A
+	MOV	DPTR,#PREV
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	MOV	DPTR,#NEWCL
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	MOV	DPTR,#SRCP
+	MOV	A,#2
+	MOVX	@DPTR,A
+	INC	DPTR
+	CLR	A
+	MOVX	@DPTR,A
+	MOV	DPTR,#HINT
+	CLR	A
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,#2
+	MOVX	@DPTR,A
+svcl:	LCALL	findfree
+	MOV	A,R7
+	JZ	sv4
+	CJNE	A,#1,svr
+	MOV	R7,#5
+svr:	RET
+sv4:	MOV	DPTR,#CC		; CURCL := cluster novo
+	LCALL	ld32
+	MOV	DPTR,#CURCL
+	LCALL	st32
+	MOV	DPTR,#PREV
+	LCALL	ld32
+	LCALL	isz32
+	JNZ	sv5
+	MOV	DPTR,#CC
+	LCALL	ld32
+	MOV	DPTR,#NEWCL
+	LCALL	st32
+	SJMP	sv6
+sv5:	MOV	DPTR,#PREV
+	LCALL	ld32
+	MOV	DPTR,#SFCL
+	LCALL	st32
+	MOV	DPTR,#CC
+	LCALL	ld32
+	MOV	DPTR,#SFVAL
+	LCALL	st32
+	LCALL	fatset
+	MOV	A,R7
+	JZ	sv6
+	RET
+sv6:	MOV	DPTR,#CC
+	LCALL	ld32
+	MOV	DPTR,#PREV
+	LCALL	st32
+	LCALL	inc32
+	MOV	DPTR,#HINT
+	LCALL	st32
+	LCALL	cl2lba
+	MOV	DPTR,#CURLBA
+	LCALL	st32
+	CLR	A
+	MOV	DPTR,#CURSC
+	MOVX	@DPTR,A
+sv7:	MOV	DPTR,#SRCP
+	MOVX	A,@DPTR
+	MOV	R0,A
+	INC	DPTR
+	MOVX	A,@DPTR
+	MOV	DPTR,#DEST+1
+	MOVX	@DPTR,A
+	MOV	DPTR,#DEST
+	MOV	A,R0
+	MOVX	@DPTR,A
+	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	LCALL	setlba
+	LCALL	wrsec
+	MOV	A,R7
+	JZ	sv8
+	MOV	R7,#2
+	RET
+sv8:	MOV	DPTR,#SRCP
+	MOVX	A,@DPTR
+	ADD	A,#2
+	MOVX	@DPTR,A
+	MOV	DPTR,#REMS
+	MOVX	A,@DPTR
+	DEC	A
+	MOVX	@DPTR,A
+	JZ	sv9
+	MOV	DPTR,#CURLBA
+	LCALL	ld32
+	LCALL	inc32
+	MOV	DPTR,#CURLBA
+	LCALL	st32
+	MOV	DPTR,#CURSC
+	MOVX	A,@DPTR
+	INC	A
+	MOVX	@DPTR,A
+	MOV	R2,A
+	MOV	DPTR,#SPC
+	MOVX	A,@DPTR
+	XRL	A,R2
+	JNZ	sv7
+	LJMP	svcl
+sv9:	MOV	DPTR,#PREV		; ultimo cluster := fim de cadeia
+	LCALL	ld32
+	MOV	DPTR,#SFCL
+	LCALL	st32
+	MOV	R4,#0FH
+	MOV	R5,#0FFH
+	MOV	R6,#0FFH
+	MOV	R7,#0FFH
+	MOV	DPTR,#SFVAL
+	LCALL	st32
+	LCALL	fatset
+	MOV	A,R7
+	JZ	sv10
+	RET
+sv10:	LCALL	getdirsec		; entrada de diretorio
+	MOV	A,R7
+	JZ	sv11
+	MOV	R7,#2
+	RET
+sv11:	LCALL	direntp
+	MOV	R2,#32
+sv12:	CLR	A
+	MOVX	@DPTR,A
+	INC	DPTR
+	DJNZ	R2,sv12
+	MOV	R1,#0
+sv13:	MOV	DPTR,#NAME
+	MOV	A,R1
+	ADD	A,DPL
+	MOV	DPL,A
+	MOVX	A,@DPTR
+	MOV	R3,A
+	LCALL	direntp
+	MOV	A,R1
+	ADD	A,DPL
+	MOV	DPL,A
+	MOV	A,R3
+	MOVX	@DPTR,A
+	INC	R1
+	CJNE	R1,#11,sv13
+	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#11
+	MOV	DPL,A
+	MOV	A,#20H
+	MOVX	@DPTR,A
+	LCALL	direntp			; datas (01/01/2023)
+	MOV	A,DPL
+	ADD	A,#16
+	MOV	DPL,A
+	MOV	A,#21H
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,#56H
+	MOVX	@DPTR,A
+	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#24
+	MOV	DPL,A
+	MOV	A,#21H
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,#56H
+	MOVX	@DPTR,A
+	MOV	DPTR,#NEWCL
+	LCALL	ld32
+	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#26
+	MOV	DPL,A
+	MOV	A,R7
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R6
+	MOVX	@DPTR,A
+	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#20
+	MOV	DPL,A
+	MOV	A,R5
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R4
+	MOVX	@DPTR,A
+	MOV	DPTR,#PLEN
+	LCALL	ld32
+	LCALL	direntp
+	MOV	A,DPL
+	ADD	A,#28
+	MOV	DPL,A
+	MOV	A,R7
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R6
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R5
+	MOVX	@DPTR,A
+	INC	DPTR
+	MOV	A,R4
+	MOVX	@DPTR,A
+	LCALL	putdirsec
+	MOV	A,R7
+	JZ	sv14
+	MOV	R7,#2
+	RET
+sv14:	MOV	DPTR,#OVER
+	MOVX	A,@DPTR
+	JNZ	sv15
+	MOV	R7,#0
+	RET
+sv15:	MOV	DPTR,#OLDCL
+	LCALL	ld32
+	MOV	DPTR,#CURCL
+	LCALL	st32
+	LJMP	freechain
+	END
