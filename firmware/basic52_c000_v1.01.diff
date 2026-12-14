@@ -1,0 +1,222 @@
+--- /tmp/rel/orig.a51	2026-12-13 08:53:18.110970326 -0300
++++ /tmp/rel/basic52_c000.a51	2026-12-13 08:54:30.257987694 -0300
+@@ -235,10 +235,19 @@
+ 	;
+ 	;***************************************************************
+ 	;
++;*****************************************************************************
++; RELOCADO PARA A PLACA MUTIRAO (v1.01): BASIC-52 V1.31 em C000H (EEPROM X28C256)
++;  - codigo/vetores do BASIC deslocados +BASBASE (C000H)
++;  - area de "traps" (tag AAH/5AH, 2040H..2090H) movida para TRAPBASE (E000H)
++;  - vetores de usuario 4003H.. e ROMADR (8000H) inalterados
++;*****************************************************************************
++BASBASE	EQU	0C000H
++TRAPBASE	EQU	0E000H
++	ORG	BASBASE
+ 	AJMP	CRST		;START THE PROGRAM
+ 	ADDC	A,@R1
+ 	;
+-	ORG	3H
++	ORG	BASBASE+3H
+ 	;
+ 	;***************************************************************
+ 	;
+@@ -250,7 +259,7 @@
+ 	PUSH	PSW		;SAVE THE STATUS
+ 	LJMP	4003H		;JUMP TO USER IF NOT SET
+ 	;
+-	ORG	0BH
++	ORG	BASBASE+0BH
+ 	;
+ 	;***************************************************************
+ 	;
+@@ -262,7 +271,7 @@
+ 	JB	C_BIT,STJ	;SEE IF USER WANTS INTERRUPT
+ 	LJMP	400BH		;EXIT IF USER WANTS INTERRUPTS
+ 	;
+-	ORG	13H
++	ORG	BASBASE+13H
+ 	;
+ 	;***************************************************************
+ 	;
+@@ -275,7 +284,7 @@
+ 	LJMP	4013H
+ 	;
+ 	;
+-	ORG	1BH
++	ORG	BASBASE+1BH
+ 	;
+ 	;***************************************************************
+ 	;
+@@ -294,13 +303,13 @@
+ 	;
+ 	;***************************************************************
+ 	;
+-	ORG	23H
++	ORG	BASBASE+23H
+ 	;
+ 	PUSH	PSW
+ 	JB	SPINT,STU	;SEE IF MONITOR EANTS INTERRUPT
+ 	LJMP	4023H
+ 	;
+-	ORG	2BH
++	ORG	BASBASE+2BH
+ 	;
+ 	;**************************************************************
+ 	;
+@@ -317,7 +326,7 @@
+ 	;
+ 	;**************************************************************
+ 	;
+-	ORG	30H
++	ORG	BASBASE+30H
+ 	;
+ 	LJMP	IBLK		;LINK TO USER BLOCK
+ 	;
+@@ -327,12 +336,12 @@
+ 	SETB	DACK
+ 	RETI
+ 	;
+-STS:	LJMP	2040H		;GO TO THE MONITOR
++STS:	LJMP	TRAPBASE+0040H		;GO TO THE MONITOR
+ 	;
+ STK:	SETB	INTPEN		;TELL BASIC AN INTERRUPT WAS RECEIVED
+ 	RETI
+ 	;
+-STU:	LJMP	2050H		;SERIAL PORT INTERRUPT
++STU:	LJMP	TRAPBASE+0050H		;SERIAL PORT INTERRUPT
+ 	;
+ 	;
+ 	;**************************************************************
+@@ -1203,11 +1212,11 @@
+ ;	DB	0C8H		;T2CON LOCATION
+ ;	DB	34H		;CONFIGURATION BYTE
+ 	;
+-	MOV	DPTR,#2001H	;READ CODE AT 2001H
++	MOV	DPTR,#TRAPBASE+1H	;READ CODE AT 2001H
+ 	CLR	A
+ 	MOVC	A,@A+DPTR
+ 	CJNE	A,#0AAH,CRST1	;IF IT IS AN AAH, DO USER RESET
+-	LCALL	2090H
++	LCALL	TRAPBASE+0090H
+ 	;
+ CRST1:	MOV	R0,#IRAMTOP	;PUT THE TOP OF RAM IN R0
+ 	CLR	A		;ZERO THE ACC
+@@ -2170,7 +2179,7 @@
+ 	SJMP	TEROT01
+ TEROT02:MOV	A,R5		;PUT OUTPUT BYTE IN A
+ 	JNB	BO,TEROT03	;CHECK FOR MONITOR
+-	LCALL	2040H		;DO THE MONITOR
++	LCALL	TRAPBASE+0040H		;DO THE MONITOR
+ 	AJMP	TEROT1		;CLEAN UP
+ TEROT03:JNB	COUB,TEROT04	;SEE IF USER WANTS OUTPUT
+ 	LCALL	4030H
+@@ -2236,7 +2245,7 @@
+ 	;***************************************************************
+ 	;
+ INCHAR: JNB	BI,INCHAR1	;CHECK FOR MONITOR (BUBBLE)
+-	LCALL	2060H
++	LCALL	TRAPBASE+0060H
+ 	SJMP	INCH1
+ INCHAR1:JNB	CIUB,INCHAR2	;CHECK FOR USER
+ 	LCALL	4033H
+@@ -2288,7 +2297,7 @@
+ 	;***************************************************************
+ 	;
+ 	JNB	BI,CSTS1	;BUBBLE STATUS
+-	LJMP	2068H
++	LJMP	TRAPBASE+0068H
+ CSTS1:	JNB	CIUB,CSTS2	;SEE IF EXTERNAL CONSOLE
+ 	LJMP	4036H
+ CSTS2:	MOV	C,RI
+@@ -2533,7 +2542,7 @@
+ 	JNB	XBIT,IAT	;TRAP TO EXTERNAL RUN PACKAGE
+ 	CJNE	A,#20H,ISTAT1
+ ISTAT1: JNC	IAT
+-	LCALL	2070H		;LET THE USER SET UP THE DPTR
++	LCALL	TRAPBASE+0070H		;LET THE USER SET UP THE DPTR
+ 	ACALL	GCI1
+ 	ANL	A,#0FH		;STRIP OFF BIAS
+ 	SJMP	ISTA1
+@@ -3852,7 +3861,7 @@
+ 	;
+ XOP1:	ADD	A,#LOW OPBOL+1	;BIAS THE TABLE
+ 	MOV	R2,A
+-	MOV	DPTR,#00H
++	MOV	DPTR,#BASBASE
+ 	MOVC	A,@A+DPTR	;GET THE CURRENT PRECEDENCE
+ 	MOV	R4,A
+ 	POP	ACC		;GET THE PREVIOUS PRECEDENCE
+@@ -3883,7 +3892,7 @@
+ XBILT:	ACALL	GCI1		;EAT THE TOKEN
+ 	ADD	A,#LOW (50H+LOW UOPBOL)
+ 	JB	ARGF,EP5	;XBILT MUST COME AFTER AN OPERATOR
+-	CJNE	A,#STP,XBILT1
++	CJNE	A,#LOW STP,XBILT1
+ XBILT1: JNC	XOP2
+ 	;
+ XLPAR:	PUSH	ACC		;PUT ADDRESS ON THE STACK
+@@ -4125,7 +4134,7 @@
+ 	MOV	F0,C		;SAVE XBIT IN F0
+ UPP11:	MOV	DPTR,#TOKTAB	;POINT AT TOKEN TABLE
+ 	JNB	F0,UPP2
+-	LCALL	2078H		;SET UP DPTR FOR LOOKUP
++	LCALL	TRAPBASE+0078H		;SET UP DPTR FOR LOOKUP
+ 	;
+ UPP2:	CLR	A		;ZERO A FOR LOOKUP
+ 	MOVC	A,@A+DPTR	;GET TOKEN
+@@ -5398,7 +5407,7 @@
+ PPLX:	JNB	XBIT,PPLY	;EXTERNAL TRAP
+ 	JB	ARGF,PPLY
+ 	SETB	ARGF		;SAYS THAT THE USER HAS TABLE
+-	LCALL	2078H		;SET UP POINTER
++	LCALL	TRAPBASE+0078H		;SET UP POINTER
+ 	AJMP	PPL1
+ 	;
+ PPLY:	ACALL	PPL7		;SAVE CHARACTER, EXIT IF A CR
+@@ -5800,10 +5809,10 @@
+ ;
+ TEST_USER:			;check for user command extensions
+ 	CLR	A
+-	MOV	DPTR,#2002H	;CHECK FOR EXTERNAL TRAP PACKAGE
++	MOV	DPTR,#TRAPBASE+2H	;CHECK FOR EXTERNAL TRAP PACKAGE
+ 	MOVC	A,@A+DPTR
+ 	CJNE	A,#5AH,CMND11	;test for user commands
+-	LCALL	2048H		;IF PRESENT JUMP TO LOCATION 200BH
++	LCALL	TRAPBASE+0048H		;IF PRESENT JUMP TO LOCATION 200BH
+ CMND11: ret
+ ;
+ ;****** continue with original code: *****************************************
+@@ -7836,12 +7845,12 @@
+ ;
+ ;*****************************************************************************
+ ;
+-	ORG	1F78H
++	ORG	BASBASE+1F78H
+ 	;
+ CKS_I:	JB	CKS_B,CS_I
+ 	LJMP	401BH
+ 	;
+-CS_I:	LJMP	2088H
++CS_I:	LJMP	TRAPBASE+0088H
+ 	;
+ E14X:	DB	'NO DATA"'
+ 	;
+@@ -7867,7 +7876,7 @@
+ ;
+ ;*****************************************************************************
+ ;
+-	ORG	1FEBH		;FOR LINK COMPATABILITY
++	ORG	BASBASE+1FEBH		;FOR LINK COMPATABILITY
+ 	;
+ GET_DIGIT_CHECK:	; Get a character, then check for digit
+ 	;
+@@ -7883,7 +7892,7 @@
+ DC11:	CPL	C
+ 	RET
+ 	;
+-	ORG	1FF8H
++	ORG	BASBASE+1FF8H
+ 	;
+ ERS:	DB	'ERROR: "'
+ 	;

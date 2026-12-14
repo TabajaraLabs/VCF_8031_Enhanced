@@ -1,0 +1,3827 @@
+                   ;****************************************************************************
+                   ;* EXTENSAO DO BASIC-52 PARA A PLACA MUTIRAO  (carregada no slot E000h)
+                   ;*  - I2CSTART/I2CSTOP/I2CPUT/I2CGET/RDSFR/WRSFR: de H.-J. Boehling & D. Wulf
+                   ;*    (ver cabecalho original abaixo), adaptados: barramento I2C em
+                   ;*    SDA=P1.0 e SCL=P1.1 (conector CN1, pinos I/O0 e I/O1); enderecos movidos
+                   ;*    para E000h e chamadas ao BASIC feitas em C030h.
+                   ;*  - NOVOS: RTCR/RTCW (relogio DS1307/DS3231) e LCDINIT/LCDCLS/LCDPOS/LCDCHR
+                   ;*    (LCD HD44780 com backpack PCF8574).  Veja o manual do monitor/BASIC.
+                   ;****************************************************************************
+                   ;****************************************************************************
+                   ;*                        BASIC-52 V1.31 enhancements                       *
+                   ;*          The following code enhanced BASIC-52 with new commands          *
+                   ;*               for I2C communicatin and read / write to SFR               *
+                   ;*--------------------------------------------------------------------------*
+                   ;* (C) H.-J. Boehling & D. Wulf 14.11.01                                    *
+                   ;*     http://home.arcor.de/h.boehling                                      *
+                   ;*     H-Boehling@gmx.de                                                    *
+                   ;****************************************************************************
+                   ;*
+                   ;* Four new I2C communication commands as I2C-bus master.
+                   ;*
+                   ;* The syntax to use is:
+                   ;*
+                   ;*     I2CSTART           Sends a start condition to I2C bus.
+                   ;*                        - Returns with busy, time out or status clear.
+                   ;*     I2CSTOP            Sends a stop condition to I2C bus.
+                   ;*                        - Returns with time out or status clear.
+                   ;*     I2CPUT [byte]      Sends a byte to the I2C bus.
+                   ;*                        - Returns with time out, no acknowledge or clear.
+                   ;*     I2CGET [variable]  Reads a byte from I2C to a BASIC variable.
+                   ;*                        - Set 18H (status) to 1 to send no acknowledge:
+                   ;*                           DBY(18H) = 1 : I2CGET B : I2CSTOP : PRINT B
+                   ;*                        - Returns with time out or status clear.
+                   ;*
+                   ;* Register 18H is the I2C communication status register; useage is:
+                   ;*
+                   ;*     STATUS=DBY(18H)
+                   ;*      IF STATUS.AND.2=2 PRINT "Time out error!"
+                   ;*      IF STATUS.AND.4=4 PRINT "Busy error!"
+                   ;*      IF STATUS.AND.8=8 PRINT "No acknowlege error!"
+                   ;*
+                   ;*---------------------------------------------------------------------------
+                   ;*
+                   ;* Two new commands to read from or write to a special funkton register:
+                   ;*
+                   ;*     WRSFR ([address]) [byte]      Writes to a special funkton register.
+                   ;*
+                   ;*     RDSFR ([address]) [variable]  Reads from a special funkton register.
+                   ;*
+                   ;* [address] is the address of the SFR and had to be a value between
+                   ;* 128 (080H) and 255 (0FFH).
+                   ;*
+                   ;****************************************************************************
+                   
+                   ;----- Definitions ----------------------------------------------------------
+                   
+                   SDA		bit	P1.0                    ;I2C serial data line.
+                   SCL		bit	P1.1                    ;I2C serial clock line.
+                   
+                   status		equ	018H			;Communication status.
+                   
+                   temp1		equ	11			;Temp. storage.
+                   
+                   xbit		bit	45			;Command extension present.
+                   
+                   ; the following bits will be set in the status byte:
+                   
+                   tout		equ	00000010B		;I2C time out status.
+                   busy		equ	00000100B		;I2C bus busy status.
+                   nack		equ	00001000B		;Slave sends no acknowledge.
+                   
+                   ;----------------------------------------------------------------------------
+                   ; The following code is necessary to notify the new statements to BASIC.
+                   
+                   		org	0E002H			;5Ah at 2002h tells BASIC-52
+E002  5A           		db	5AH			;to call 2048h (see below).
+                   		org	0E048H			;Set bit 45 to tell BASIC-52
+                   						;that custom commands or
+E048  D22D         		setb	xbit			;instructions have been
+E04A  22           		ret				;added.
+                   		org	0E070H			;Store starting address of
+E070  90E400       		mov	dptr,#vectortable	;vector table.
+E073  22           		ret
+                   		org	0E078H			;Store starting address of
+E078  90E420       		mov	dptr,#tokentable	;token table.
+E07B  22           		ret
+                   
+                   ; The old code for BASIC-52 V1.3 overwrite 2090H, but this address had to be
+                   ; used for a user reset routine! So the code now starts at here:
+                   
+                   ;===== Here starts the code for the new BASIC statements ====================
+                   
+                   		org	0E400h			;use any available address
+                   
+                   vectortable:					;Vector table starts here.
+                   						;Label to branch on:
+E400  E498         		dw	i2cstart		;I2CSTART command
+E402  E4AE         		dw	i2cstop			;I2CSTOP command
+E404  E4BC         		dw	i2cput			;I2CPUT command
+E406  E4F2         		dw	i2cget			;I2CGET command
+E408  E5A6         		dw	wrsfr			;WRSFR command
+E40A  E57E         		dw	rdsfr			;RDSFR command
+E40C  E8C3         		dw	rtcr			;RTCR command
+E40E  E927         		dw	rtcw			;RTCW command
+E410  E9F2         		dw	lcdinit			;LCDINIT command
+E412  EBD0         		dw	beep			;BEEP command (no lugar do LCDCLS: so ha 12 tokens, 10H-1BH; LCDCHR 12 limpa o LCD)
+E414  EB22         		dw	lcdpos			;LCDPOS command
+E416  EB4F         		dw	lcdchr			;LCDCHR command
+E418  FB87         		dw	sdsave			;SAVE "NOME"
+E41A  FB9A         		dw	sdload			;LOAD "NOME"
+E41C  FBC0         		dw	sdfiles			;FILES
+E41E  FBAD         		dw	sdkill			;KILL "NOME"
+                   
+                   tokentable:					;Token table starts here.
+E420  10           		db	10H			;1. user defined token for
+E421  49324353..                   db      'I2CSTART'              ;command name.
+E429  00           		db	0			;End of token indicator
+E42A  11           		db	11H			;2.
+E42B  49324353..                   db      'I2CSTOP'
+E432  00           		db	0
+E433  12           		db	12H			;3.
+E434  49324350..                   db      'I2CPUT'
+E43A  00           		db	0
+E43B  13           		db	13H			;4.
+E43C  49324347..                   db      'I2CGET'
+E442  00           		db	0
+E443  14                           db      14H                     ;5.
+E444  57525346..                   db      'WRSFR'
+E449  00           		db	0
+E44A  15                           db      15H                     ;6.
+E44B  52445346..                   db      'RDSFR'
+E450  00           		db	0
+E451  16                           db      16H
+E452  52544352                     db      'RTCR'
+E456  00           		db	0
+E457  17                           db      17H
+E458  52544357                     db      'RTCW'
+E45C  00           		db	0
+E45D  18                           db      18H
+E45E  4C434449..                   db      'LCDINIT'
+E465  00           		db	0
+E466  19                           db      19H
+E467  42454550                     db      'BEEP'
+E46B  00           		db	0
+E46C  1A                           db      1AH
+E46D  4C434450..                   db      'LCDPOS'
+E473  00           		db	0
+E474  1B                           db      1BH
+E475  4C434443..                   db      'LCDCHR'
+E47B  00           		db	0
+E47C  1C           		db	1CH
+E47D  53415645     		db	'SAVE'
+E481  00           		db	0
+E482  1D           		db	1DH
+E483  4C4F4144     		db	'LOAD'
+E487  00           		db	0
+E488  1E           		db	1EH
+E489  46494C45..   		db	'FILES'
+E48E  00           		db	0
+E48F  1F           		db	1FH
+E490  4B494C4C     		db	'KILL'
+E494  00           		db	0
+                   
+                   ;----- The following is necessary to get no problem with variable names -----
+                   
+E495  DF           		db	0DFH			;Dummy token.
+E496  7F           		db	07FH			;Unused dummy char.
+                   
+                   ;----------------------------------------------------------------------------
+                   
+E497  FF           		db	0FFH			;End of tokenlist indicator.
+                   
+                   ;----------------------------------------------------------------------------
+                   
+                   ;===== i2cstart - sends an I2C start condition to beginn communication ======
+                   
+E498  12E51F       i2cstart:	call	SCLhigh			;Set SCL to high.
+E49B  7F04         		mov	R7,#4			;Load time out counter.
+E49D  D290         setSDA:		setb	SDA			;Set SDA to high.
+E49F  209006       		jb	SDA,ishigh		;If not high bus is busy.
+E4A2  DFF9         		djnz	R7,setSDA		;If not try until R7 is zero.
+E4A4  431804       		orl	status,#busy		;Set busy status.
+E4A7  22           		ret				;return to BASIC.
+                   
+E4A8  C290         ishigh:		clr	SDA			;Set start condition.
+E4AA  531800       		anl     status,#0		;Clear I2C status.
+E4AD  22            		ret				;return to BASIC.
+                   
+                   ;===== i2cstop - sends an I2C stop condition to end communication ===========
+                   
+E4AE  531800       i2cstop:	anl 	status,#0		;Clear I2C status.
+E4B1  C290         		clr	SDA			;Get SDA ready for stop.
+E4B3  12E51F       		lcall 	SCLhigh			;Set clock for stop.
+E4B6  12E51E                  	lcall	delay			;Delay 4 machine cycles.
+E4B9  D290         		setb	SDA			;Set stop condition.
+E4BB  22           		ret				;Return to BASIC.
+                   
+                   ;===== i2cput - sends a byte from a BASIC value out to the I2C bus ==========
+                   
+                   ;----- Get value and test for 8 bit only ------------------------------------
+                   
+E4BC  7439         i2cput:		mov	A,#39H			;Put value to send on
+E4BE  12C030       		lcall	0C030H			;argument stack.
+E4C1  7401         		mov	A,#1			;change value to 16 bit
+E4C3  12C030       		lcall	0C030H			;integer and write to R3:R1
+E4C6  BB0063       		cjne	R3,#0,i2cerror		;If R3 not zero	then
+                   						;value bigger than 0FFH.
+                   						;8 bit integer only error.
+                   
+                   ;----- Send byte to I2C bus -------------------------------------------------
+                   
+E4C9  E9           		mov	A,R1			;Load byte to send.
+E4CA  7E08         		mov	R6,#8			;Load bit counter
+E4CC  C291         send:		clr	SCL			;Make clock low
+E4CE  12E51E                  	lcall	delay			;Delay 4 machine cycles.
+E4D1  33           		rlc	A			;Rotate data bit to C.
+E4D2  9290         		mov	SDA,C			;Put data bit on pin.
+E4D4  12E51F       		lcall	SCLhigh		        ;Send clock.
+E4D7  12E51E                  	lcall	delay			;Delay 4 machine cycles.
+E4DA  DEF0         		djnz	R6,send			;Repeat until all bits sent.
+                   
+                   ;----- Read acknowledge from slave ------------------------------------------
+                   
+E4DC  C291         		clr	SCL			;Make clock low.
+E4DE  12E51E                  	lcall	delay			;Delay 4 machine cycles.
+E4E1  D290         		setb	SDA			;Release line for acknowledge.
+E4E3  12E51F       		lcall	SCLhigh		        ;Send clock for acknowlege.
+E4E6  12E51E       	     	lcall	delay			;Delay 4 machine cycles.
+E4E9  309003       		jnb	SDA,ackok		;Check for valid acknowledge.
+E4EC  431808       		orl	status,#nack		;Set no acknowledge status.
+E4EF  C291         ackok:		clr	SCL			;Finish acknowledge bit.
+E4F1  22           		ret				;Return to BASIC.
+                   
+                   ;===== i2cget - Reads one byte from I2C bus to the argument stack ===========
+                   
+E4F2  7E08         i2cget:		mov	R6,#8			;Load bit counter
+E4F4  C291         read:		clr	SCL			;Make clock low.
+E4F6  12E51E                     	lcall	delay			;Delay 4 machine cycles.
+E4F9  12E51F       		lcall	SCLhigh		        ;Send clock.
+E4FC  12E51E       	   	lcall	delay			;Delay 4 machine cycles.
+E4FF  A290         		mov	C,SDA			;Get data bit from pin.
+E501  33           		rlc	A			;Rotate bit into result byte.
+E502  DEF0         		djnz	R6,read			;Repeat until all received.
+                   
+                   ;----- Put received byte on argument stack ----------------------------------
+                   
+E504  F8           		mov	R0,A			;Load R0 with reseived byte.
+E505  7A00         		mov	R2,#0			;Set high byte to zero.
+E507  749A         		mov	A,#9AH			;Put byte on argument stack
+E509  12C030       		lcall	0C030H			;with BASIC funktion.
+                   
+                   ;----- Send acknowledge to slave --------------------------------------------
+                   
+E50C  C291         		clr	SCL			;Set clock low.
+E50E  12E51E                  	lcall	delay			;Delay 4 machine cycles.
+E511  E518         		mov	A,status		;Load acknowledge bit
+E513  13           		rrc	A			;into C and
+E514  9290         		mov	SDA,C			;send acknowledge bit.
+E516  12E51F       		lcall	SCLhigh		        ;Send acknowledge clock.
+                   
+                   ;----- Set variable to received byte ----------------------------------------
+                   
+E519  7443         		mov	A,#43H			;Set next variable to value
+E51B  02C030       		ljmp	0C030H			;on argument stack and
+                   						;return to BASIC.
+                   
+                   ;----- delay - generates a delay of 4 machine cycles ------------------------
+                   
+E51E  22           delay:		ret				;4 cycles for CALL and RET.
+                   
+                   ;----- SCLhigh - sends SCL pin high and waits for any clock stretching ------
+                   
+E51F  7F04         SCLhigh:	mov	R7,#4			;Load time out counter.
+E521  D291         setSCL:	   	setb	SCL			;Set SCL to high.
+E523  209105       	       	jb	SCL,quit		;If SCL actually high return.
+E526  DFF9         		djnz	R7,setSCL		;If not try until R7 is zero.
+E528  431802       		orl	status,#tout		;Set status time out.
+E52B  22           quit:		ret
+                   
+                   ;----- error - sends an error message to the terminal -----------------------
+                   
+E52C  7407         i2cerror:	mov	A,#7			;Send CR/LF
+E52E  12C030       		lcall	0C030H
+E531  7BE5         		mov	R3,#high i2cerrmsg	;Set string address.
+E533  7940         		mov	R1,#low i2cerrmsg
+E535  D234         error:		setb	34H			;Read string from code memory.
+E537  7406         		mov	A,#6			;Send String to
+E539  12C030       		lcall	0C030H			;terminal.
+E53C  E4           		clr	A
+E53D  02C030       		ljmp	0C030H			;Back to command mode.
+                   
+E540  4552524F..   i2cerrmsg:      db 'ERROR: BAD I2CPUT ARGUMENT'
+E55A  22           		db	22H			;End of text.
+                   
+E55B  4552524F..   sfrerrmsg:      db 'ERROR: BAD SFR ARGUMENT'
+E572  22           		db	22H			;End of text.
+                   
+E573  7407         sfrerror:	mov	A,#7			;Send CR/LF
+E575  12C030       		lcall	0C030H
+E578  7BE5         		mov	R3,#high sfrerrmsg	;Set string address.
+E57A  795B         		mov	R1,#low sfrerrmsg
+E57C  80B7         		sjmp	error
+                   
+                   ;===== rdsfr - read from special funtion register ==========================
+                   
+E57E  7439         rdsfr:		mov     A,#39H                  ;Put address from text to
+E580  12C030       		lcall	0C030H			;argument stack.
+                   
+E583  7401         		mov	A,#1			;change value to 16 bit
+E585  12C030       		lcall	0C030H			;integer and write to R3:R1
+                   
+E588  BB00E8       		cjne	R3,#0,sfrerror		;If R3 not zero	then error.
+E58B  E9           		mov	A,R1			;Address to Acc.
+E58C  30E7E4       		jnb	Acc.7,sfrerror		;If address less then 80H!
+E58F  FC           		mov	R4,A			;Address to R4.
+                   
+E590  7582ED       		mov	DPL,#low sfrgettab	;Set DPTR to jump
+E593  7583E5       		mov	DPH,#high sfrgettab	;table.
+E596  12E5CE       		call	do_sfr			;Read SFR.
+                   
+E599  F8           		mov	R0,A			;Load R0 with SFR byte.
+E59A  7A00         		mov	R2,#0			;Set high byte to zero.
+E59C  749A         		mov	A,#9AH			;Put byte on argument stack
+E59E  12C030       		lcall	0C030H
+                   
+                   ;----- Set variable to SFR byte ---------------------------------------------
+                   
+E5A1  7443         		mov	A,#43H			;Set next variable to value
+E5A3  02C030       		ljmp	0C030H			;on argument stack and
+                   						;return to BASIC.
+                   
+                   ;===== wrsfr - write to special funtion register ============================
+                   
+E5A6  7439         wrsfr:		mov     A,#39H                  ;Put address from text to
+E5A8  12C030       		lcall	0C030H			;argument stack.
+                   
+E5AB  7401         		mov	A,#1			;change value to 16 bit
+E5AD  12C030       		lcall	0C030H			;integer and write to R3:R1
+E5B0  BB00C0       		cjne	R3,#0,sfrerror		;If R3 not zero	then error
+E5B3  E9           		mov	A,R1			;or
+E5B4  30E7BC       		jnb	Acc.7,sfrerror		;if address less then 80H!
+E5B7  890B         		mov	temp1,R1		;Save address.
+                   
+E5B9  7439         		mov	A,#39H			;Put value to write on
+E5BB  12C030       		lcall	0C030H			;argument stack.
+                   
+E5BE  7401         		mov	A,#1			;change value to 16 bit
+E5C0  12C030       		lcall	0C030H			;integer and write to R3:R1
+E5C3  BB00AD       		cjne	R3,#0,sfrerror		;If R3 not zero	then
+                   						;8 bit integer only error.
+E5C6  7582EB       		mov	DPL,#low sfrputtab	;Set DPTR to jump
+E5C9  7583E5       		mov	DPH,#high sfrputtab	;table.
+E5CC  AC0B         		mov	R4,temp1		;Address to write to R4.
+                   
+                   ;----- do_sfr - read from or wright to SFR ----------------------------------
+                   
+                   ;----- Calculate the jump ---------------------------------------------------
+                   
+E5CE  EC           do_sfr:		mov	A,R4			;Address to Acc
+E5CF  2480         		add	A,#80H
+E5D1  FC           		mov	R4,A
+E5D2  7800         		mov	R0,#0
+E5D4  25E0         		add	A,ACC			;*2
+E5D6  C8           		xch	A,R0
+E5D7  35E0         		addc	A,ACC			;carry
+E5D9  C8           		xch	A,R0
+E5DA  25E0         		add	A,ACC			;*4
+E5DC  C8           		xch	A,R0
+E5DD  35E0         		addc	A,ACC			;carry
+E5DF  C8                           xch     A,R0
+                   
+                   ;----- Load DPTR with offset and jump ---------------------------------------
+                   
+E5E0  2582                         add     A,DPL
+E5E2  F582         		mov	DPL,A
+E5E4  E8           		mov	A,R0
+E5E5  3583         		addc	A,DPH
+E5E7  F583         		mov	DPH,A
+E5E9  EC           		mov	A,R4
+E5EA  73           		jmp	@A+DPTR			;Jump into table.
+                   
+                   ;----- The direct addressing table ------------------------------------------
+                   
+E5EB  8980         sfrputtab:	mov	128,R1
+E5ED  E580         sfrgettab:	mov	A,128
+E5EF  22           		ret
+E5F0  8981         		mov	129,R1
+E5F2  E581         		mov	A,129
+E5F4  22           		ret
+E5F5  8982         		mov	130,R1
+E5F7  E582         		mov	A,130
+E5F9  22           		ret
+E5FA  8983         		mov	131,R1
+E5FC  E583         		mov	A,131
+E5FE  22           		ret
+E5FF  8984         		mov	132,R1
+E601  E584         		mov	A,132
+E603  22           		ret
+E604  8985         		mov	133,R1
+E606  E585         		mov	A,133
+E608  22           		ret
+E609  8986         		mov	134,R1
+E60B  E586         		mov	A,134
+E60D  22           		ret
+E60E  8987         		mov	135,R1
+E610  E587         		mov	A,135
+E612  22           		ret
+E613  8988         		mov	136,R1
+E615  E588         		mov	A,136
+E617  22           		ret
+E618  8989         		mov	137,R1
+E61A  E589         		mov	A,137
+E61C  22           		ret
+E61D  898A         		mov	138,R1
+E61F  E58A         		mov	A,138
+E621  22           		ret
+E622  898B         		mov	139,R1
+E624  E58B         		mov	A,139
+E626  22           		ret
+E627  898C         		mov	140,R1
+E629  E58C         		mov	A,140
+E62B  22           		ret
+E62C  898D         		mov	141,R1
+E62E  E58D         		mov	A,141
+E630  22           		ret
+E631  898E         		mov	142,R1
+E633  E58E         		mov	A,142
+E635  22           		ret
+E636  898F         		mov	143,R1
+E638  E58F         		mov	A,143
+E63A  22           		ret
+E63B  8990         		mov	144,R1
+E63D  E590         		mov	A,144
+E63F  22           		ret
+E640  8991         		mov	145,R1
+E642  E591         		mov	A,145
+E644  22           		ret
+E645  8992         		mov	146,R1
+E647  E592         		mov	A,146
+E649  22           		ret
+E64A  8993         		mov	147,R1
+E64C  E593         		mov	A,147
+E64E  22           		ret
+E64F  8994         		mov	148,R1
+E651  E594         		mov	A,148
+E653  22           		ret
+E654  8995         		mov	149,R1
+E656  E595         		mov	A,149
+E658  22           		ret
+E659  8996         		mov	150,R1
+E65B  E596         		mov	A,150
+E65D  22           		ret
+E65E  8997         		mov	151,R1
+E660  E597         		mov	A,151
+E662  22           		ret
+E663  8998         		mov	152,R1
+E665  E598         		mov	A,152
+E667  22           		ret
+E668  8999         		mov	153,R1
+E66A  E599         		mov	A,153
+E66C  22           		ret
+E66D  899A         		mov	154,R1
+E66F  E59A         		mov	A,154
+E671  22           		ret
+E672  899B         		mov	155,R1
+E674  E59B         		mov	A,155
+E676  22           		ret
+E677  899C         		mov	156,R1
+E679  E59C         		mov	A,156
+E67B  22           		ret
+E67C  899D         		mov	157,R1
+E67E  E59D         		mov	A,157
+E680  22           		ret
+E681  899E         		mov	158,R1
+E683  E59E         		mov	A,158
+E685  22           		ret
+E686  899F         		mov	159,R1
+E688  E59F         		mov	A,159
+E68A  22           		ret
+E68B  89A0         		mov	160,R1
+E68D  E5A0         		mov	A,160
+E68F  22           		ret
+E690  89A1         		mov	161,R1
+E692  E5A1         		mov	A,161
+E694  22           		ret
+E695  89A2         		mov	162,R1
+E697  E5A2         		mov	A,162
+E699  22           		ret
+E69A  89A3         		mov	163,R1
+E69C  E5A3         		mov	A,163
+E69E  22           		ret
+E69F  89A4         		mov	164,R1
+E6A1  E5A4         		mov	A,164
+E6A3  22           		ret
+E6A4  89A5         		mov	165,R1
+E6A6  E5A5         		mov	A,165
+E6A8  22           		ret
+E6A9  89A6         		mov	166,R1
+E6AB  E5A6         		mov	A,166
+E6AD  22           		ret
+E6AE  89A7         		mov	167,R1
+E6B0  E5A7         		mov	A,167
+E6B2  22           		ret
+E6B3  89A8         		mov	168,R1
+E6B5  E5A8         		mov	A,168
+E6B7  22           		ret
+E6B8  89A9         		mov	169,R1
+E6BA  E5A9         		mov	A,169
+E6BC  22           		ret
+E6BD  89AA         		mov	170,R1
+E6BF  E5AA         		mov	A,170
+E6C1  22           		ret
+E6C2  89AB         		mov	171,R1
+E6C4  E5AB         		mov	A,171
+E6C6  22           		ret
+E6C7  89AC         		mov	172,R1
+E6C9  E5AC         		mov	A,172
+E6CB  22           		ret
+E6CC  89AD         		mov	173,R1
+E6CE  E5AD         		mov	A,173
+E6D0  22           		ret
+E6D1  89AE         		mov	174,R1
+E6D3  E5AE         		mov	A,174
+E6D5  22           		ret
+E6D6  89AF         		mov	175,R1
+E6D8  E5AF         		mov	A,175
+E6DA  22           		ret
+E6DB  89B0         		mov	176,R1
+E6DD  E5B0         		mov	A,176
+E6DF  22           		ret
+E6E0  89B1         		mov	177,R1
+E6E2  E5B1         		mov	A,177
+E6E4  22           		ret
+E6E5  89B2         		mov	178,R1
+E6E7  E5B2         		mov	A,178
+E6E9  22           		ret
+E6EA  89B3         		mov	179,R1
+E6EC  E5B3         		mov	A,179
+E6EE  22           		ret
+E6EF  89B4         		mov	180,R1
+E6F1  E5B4         		mov	A,180
+E6F3  22           		ret
+E6F4  89B5         		mov	181,R1
+E6F6  E5B5         		mov	A,181
+E6F8  22           		ret
+E6F9  89B6         		mov	182,R1
+E6FB  E5B6         		mov	A,182
+E6FD  22           		ret
+E6FE  89B7         		mov	183,R1
+E700  E5B7         		mov	A,183
+E702  22           		ret
+E703  89B8         		mov	184,R1
+E705  E5B8         		mov	A,184
+E707  22           		ret
+E708  89B9         		mov	185,R1
+E70A  E5B9         		mov	A,185
+E70C  22           		ret
+E70D  89BA         		mov	186,R1
+E70F  E5BA         		mov	A,186
+E711  22           		ret
+E712  89BB         		mov	187,R1
+E714  E5BB         		mov	A,187
+E716  22           		ret
+E717  89BC         		mov	188,R1
+E719  E5BC         		mov	A,188
+E71B  22           		ret
+E71C  89BD         		mov	189,R1
+E71E  E5BD         		mov	A,189
+E720  22           		ret
+E721  89BE         		mov	190,R1
+E723  E5BE         		mov	A,190
+E725  22           		ret
+E726  89BF         		mov	191,R1
+E728  E5BF         		mov	A,191
+E72A  22           		ret
+E72B  89C0         		mov	192,R1
+E72D  E5C0         		mov	A,192
+E72F  22           		ret
+E730  89C1         		mov	193,R1
+E732  E5C1         		mov	A,193
+E734  22           		ret
+E735  89C2         		mov	194,R1
+E737  E5C2         		mov	A,194
+E739  22           		ret
+E73A  89C3         		mov	195,R1
+E73C  E5C3         		mov	A,195
+E73E  22           		ret
+E73F  89C4         		mov	196,R1
+E741  E5C4         		mov	A,196
+E743  22           		ret
+E744  89C5         		mov	197,R1
+E746  E5C5         		mov	A,197
+E748  22           		ret
+E749  89C6         		mov	198,R1
+E74B  E5C6         		mov	A,198
+E74D  22           		ret
+E74E  89C7         		mov	199,R1
+E750  E5C7         		mov	A,199
+E752  22           		ret
+E753  89C8         		mov	200,R1
+E755  E5C8         		mov	A,200
+E757  22           		ret
+E758  89C9         		mov	201,R1
+E75A  E5C9         		mov	A,201
+E75C  22           		ret
+E75D  89CA         		mov	202,R1
+E75F  E5CA         		mov	A,202
+E761  22           		ret
+E762  89CB         		mov	203,R1
+E764  E5CB         		mov	A,203
+E766  22           		ret
+E767  89CC         		mov	204,R1
+E769  E5CC         		mov	A,204
+E76B  22           		ret
+E76C  89CD         		mov	205,R1
+E76E  E5CD         		mov	A,205
+E770  22           		ret
+E771  89CE         		mov	206,R1
+E773  E5CE         		mov	A,206
+E775  22           		ret
+E776  89CF         		mov	207,R1
+E778  E5CF         		mov	A,207
+E77A  22           		ret
+E77B  89D0         		mov	208,R1
+E77D  E5D0         		mov	A,208
+E77F  22           		ret
+E780  89D1         		mov	209,R1
+E782  E5D1         		mov	A,209
+E784  22           		ret
+E785  89D2         		mov	210,R1
+E787  E5D2         		mov	A,210
+E789  22           		ret
+E78A  89D3         		mov	211,R1
+E78C  E5D3         		mov	A,211
+E78E  22           		ret
+E78F  89D4         		mov	212,R1
+E791  E5D4         		mov	A,212
+E793  22           		ret
+E794  89D5         		mov	213,R1
+E796  E5D5         		mov	A,213
+E798  22           		ret
+E799  89D6         		mov	214,R1
+E79B  E5D6         		mov	A,214
+E79D  22           		ret
+E79E  89D7         		mov	215,R1
+E7A0  E5D7         		mov	A,215
+E7A2  22           		ret
+E7A3  89D8         		mov	216,R1
+E7A5  E5D8         		mov	A,216
+E7A7  22           		ret
+E7A8  89D9         		mov	217,R1
+E7AA  E5D9         		mov	A,217
+E7AC  22           		ret
+E7AD  89DA         		mov	218,R1
+E7AF  E5DA         		mov	A,218
+E7B1  22           		ret
+E7B2  89DB         		mov	219,R1
+E7B4  E5DB         		mov	A,219
+E7B6  22           		ret
+E7B7  89DC         		mov	220,R1
+E7B9  E5DC         		mov	A,220
+E7BB  22           		ret
+E7BC  89DD         		mov	221,R1
+E7BE  E5DD         		mov	A,221
+E7C0  22           		ret
+E7C1  89DE         		mov	222,R1
+E7C3  E5DE         		mov	A,222
+E7C5  22           		ret
+E7C6  89DF         		mov	223,R1
+E7C8  E5DF         		mov	A,223
+E7CA  22           		ret
+E7CB  89E0         		mov	224,R1
+E7CD  E5E0         		mov	A,224
+E7CF  22           		ret
+E7D0  89E1         		mov	225,R1
+E7D2  E5E1         		mov	A,225
+E7D4  22           		ret
+E7D5  89E2         		mov	226,R1
+E7D7  E5E2         		mov	A,226
+E7D9  22           		ret
+E7DA  89E3         		mov	227,R1
+E7DC  E5E3         		mov	A,227
+E7DE  22           		ret
+E7DF  89E4         		mov	228,R1
+E7E1  E5E4         		mov	A,228
+E7E3  22           		ret
+E7E4  89E5         		mov	229,R1
+E7E6  E5E5         		mov	A,229
+E7E8  22           		ret
+E7E9  89E6         		mov	230,R1
+E7EB  E5E6         		mov	A,230
+E7ED  22           		ret
+E7EE  89E7         		mov	231,R1
+E7F0  E5E7         		mov	A,231
+E7F2  22           		ret
+E7F3  89E8         		mov	232,R1
+E7F5  E5E8         		mov	A,232
+E7F7  22           		ret
+E7F8  89E9         		mov	233,R1
+E7FA  E5E9         		mov	A,233
+E7FC  22           		ret
+E7FD  89EA         		mov	234,R1
+E7FF  E5EA         		mov	A,234
+E801  22           		ret
+E802  89EB         		mov	235,R1
+E804  E5EB         		mov	A,235
+E806  22           		ret
+E807  89EC         		mov	236,R1
+E809  E5EC         		mov	A,236
+E80B  22           		ret
+E80C  89ED         		mov	237,R1
+E80E  E5ED         		mov	A,237
+E810  22           		ret
+E811  89EE         		mov	238,R1
+E813  E5EE         		mov	A,238
+E815  22           		ret
+E816  89EF         		mov	239,R1
+E818  E5EF         		mov	A,239
+E81A  22           		ret
+E81B  89F0         		mov	240,R1
+E81D  E5F0         		mov	A,240
+E81F  22           		ret
+E820  89F1         		mov	241,R1
+E822  E5F1         		mov	A,241
+E824  22           		ret
+E825  89F2         		mov	242,R1
+E827  E5F2         		mov	A,242
+E829  22           		ret
+E82A  89F3         		mov	243,R1
+E82C  E5F3         		mov	A,243
+E82E  22           		ret
+E82F  89F4         		mov	244,R1
+E831  E5F4         		mov	A,244
+E833  22           		ret
+E834  89F5         		mov	245,R1
+E836  E5F5         		mov	A,245
+E838  22           		ret
+E839  89F6         		mov	246,R1
+E83B  E5F6         		mov	A,246
+E83D  22           		ret
+E83E  89F7         		mov	247,R1
+E840  E5F7         		mov	A,247
+E842  22           		ret
+E843  89F8         		mov	248,R1
+E845  E5F8         		mov	A,248
+E847  22           		ret
+E848  89F9         		mov	249,R1
+E84A  E5F9         		mov	A,249
+E84C  22           		ret
+E84D  89FA         		mov	250,R1
+E84F  E5FA         		mov	A,250
+E851  22           		ret
+E852  89FB         		mov	251,R1
+E854  E5FB         		mov	A,251
+E856  22           		ret
+E857  89FC         		mov	252,R1
+E859  E5FC         		mov	A,252
+E85B  22           		ret
+E85C  89FD         		mov	253,R1
+E85E  E5FD         		mov	A,253
+E860  22           		ret
+E861  89FE         		mov	254,R1
+E863  E5FE         		mov	A,254
+E865  22           		ret
+E866  89FF         		mov	255,R1
+E868  E5FF         		mov	A,255
+E86A  22           		ret
+                   
+                   ;----------------------------------------------------------------------------
+                   
+                   
+                   ;============================================================================
+                   ;  RELOGIO (RTC DS1307 / DS3231, endereco I2C 68h) e LCD (PCF8574)
+                   ;============================================================================
+                   lcdadr		equ	19H			;endereco I2C (8 bits, ja deslocado) do backpack
+                   lcdrow		equ	1AH			;linha atual do cursor
+                   lcdcol		equ	1BH			;coluna atual do cursor
+                   lcdcols		equ	1CH			;colunas do LCD (16 ou 20)
+                   lcdrows		equ	1DH			;linhas do LCD (2 ou 4)
+                   lcdem		equ	1EH			;mascara do sinal E em uso: 04h (E) ou 02h (E2, 2o controlador do 40x4)
+                   lcdtyp		equ	1FH			;1 = LCD 40x4 (dois controladores; E2 ligado ao bit RW do PCF8574)
+                   
+                   ;----- nucleo I2C (usado pelos comandos novos) ------------------------------
+E86B  D290         i_start:	setb	SDA			;START: SDA cai com SCL alto
+E86D  D291         		setb	SCL
+E86F  12E51E       		lcall	delay
+E872  C290         		clr	SDA
+E874  12E51E       		lcall	delay
+E877  C291         		clr	SCL
+E879  22           		ret
+E87A  C290         i_stop:		clr	SDA			;STOP: SDA sobe com SCL alto
+E87C  D291         		setb	SCL
+E87E  12E51E       		lcall	delay
+E881  D290         		setb	SDA
+E883  12E51E       		lcall	delay
+E886  22           		ret
+E887  7E08         i_wr:		mov	R6,#8			;envia A; volta C=1 se NAK
+E889  33           iw1:		rlc	A
+E88A  9290         		mov	SDA,C
+E88C  D291         		setb	SCL
+E88E  12E51E       		lcall	delay
+E891  C291         		clr	SCL
+E893  DEF4         		djnz	R6,iw1
+E895  D290         		setb	SDA
+E897  D291         		setb	SCL
+E899  12E51E       		lcall	delay
+E89C  A290         		mov	C,SDA
+E89E  C291         		clr	SCL
+E8A0  22           		ret
+E8A1  7E08         i_rd:		mov	R6,#8			;le um byte em A; R5=1: NAK (ultimo), 0: ACK
+E8A3  D290         		setb	SDA
+E8A5  D291         ir1:		setb	SCL
+E8A7  12E51E       		lcall	delay
+E8AA  A290         		mov	C,SDA
+E8AC  33           		rlc	A
+E8AD  C291         		clr	SCL
+E8AF  DEF4         		djnz	R6,ir1
+E8B1  C0E0         		push	ACC
+E8B3  ED           		mov	A,R5
+E8B4  13           		rrc	A
+E8B5  9290         		mov	SDA,C
+E8B7  D291         		setb	SCL
+E8B9  12E51E       		lcall	delay
+E8BC  C291         		clr	SCL
+E8BE  D290         		setb	SDA
+E8C0  D0E0         		pop	ACC
+E8C2  22           		ret
+                   
+                   ;----- RTCR (registrador) variavel  -  le o registrador do relogio ----------
+                   ;      Registradores 0-6 (segundos, minutos, hora, dia da semana, dia, mes,
+                   ;      ano) voltam como numero normal (BCD ja convertido).
+E8C3  8006         rtcr:		sjmp	rtcr0
+E8C5  02E97F       rtcr_e:		ljmp	rtcerror
+E8C8  02E97C       rtcr_n:		ljmp	rtcnack
+E8CB  7439         rtcr0:		mov	A,#39H			;argumento entre parenteses
+E8CD  12C030       		lcall	0C030H
+E8D0  7401         		mov	A,#1
+E8D2  12C030       		lcall	0C030H
+E8D5  BB00ED       		cjne	R3,#0,rtcr_e
+E8D8  E9           		mov	A,R1
+E8D9  C3           		clr	C
+E8DA  9440         		subb	A,#40H
+E8DC  50E7         		jnc	rtcr_e
+E8DE  12E86B       		lcall	i_start
+E8E1  74D0         		mov	A,#0D0H			;68h escrita
+E8E3  12E887       		lcall	i_wr
+E8E6  40E0         		jc	rtcr_n
+E8E8  E9           		mov	A,R1
+E8E9  890B         		mov	temp1,R1
+E8EB  12E887       		lcall	i_wr
+E8EE  40D8         		jc	rtcr_n
+E8F0  12E86B       		lcall	i_start
+E8F3  74D1         		mov	A,#0D1H			;68h leitura
+E8F5  12E887       		lcall	i_wr
+E8F8  40CE         		jc	rtcr_n
+E8FA  7D01         		mov	R5,#1
+E8FC  12E8A1       		lcall	i_rd
+E8FF  FC           		mov	R4,A
+E900  12E87A       		lcall	i_stop
+E903  E50B         		mov	A,temp1
+E905  C3           		clr	C
+E906  9407         		subb	A,#7
+E908  EC           		mov	A,R4
+E909  500F         		jnc	rtcr1			;registradores >= 7: valor cru
+E90B  FC           		mov	R4,A			;BCD -> binario
+E90C  C4           		swap	A
+E90D  540F         		anl	A,#0FH
+E90F  75F00A       		mov	B,#10
+E912  A4           		mul	AB
+E913  F5F0         		mov	B,A
+E915  EC           		mov	A,R4
+E916  540F         		anl	A,#0FH
+E918  25F0         		add	A,B
+E91A  F8           rtcr1:		mov	R0,A
+E91B  7A00         		mov	R2,#0
+E91D  749A         		mov	A,#9AH
+E91F  12C030       		lcall	0C030H
+E922  7443         		mov	A,#43H
+E924  02C030       		ljmp	0C030H
+                   
+                   ;----- RTCW (registrador) valor  -  grava no relogio ------------------------
+                   ;      Para registradores 0-6 o valor e dado em decimal normal (ex.: RTCW (2) 14).
+E927  8006         rtcw:		sjmp	rtcw0
+E929  02E97F       rtcw_e:		ljmp	rtcerror
+E92C  02E97C       rtcw_n:		ljmp	rtcnack
+E92F  7439         rtcw0:		mov	A,#39H
+E931  12C030       		lcall	0C030H
+E934  7401         		mov	A,#1
+E936  12C030       		lcall	0C030H
+E939  BB00ED       		cjne	R3,#0,rtcw_e
+E93C  E9           		mov	A,R1
+E93D  C3           		clr	C
+E93E  9440         		subb	A,#40H
+E940  50E7         		jnc	rtcw_e
+E942  890B         		mov	temp1,R1
+E944  7439         		mov	A,#39H
+E946  12C030       		lcall	0C030H
+E949  7401         		mov	A,#1
+E94B  12C030       		lcall	0C030H
+E94E  BB00D8       		cjne	R3,#0,rtcw_e
+E951  E50B         		mov	A,temp1
+E953  C3           		clr	C
+E954  9407         		subb	A,#7
+E956  E9           		mov	A,R1
+E957  5007         		jnc	rtcw1			;registradores >= 7: valor cru
+E959  75F00A       		mov	B,#10			;binario -> BCD
+E95C  84           		div	AB
+E95D  C4           		swap	A
+E95E  45F0         		orl	A,B
+E960  FC           rtcw1:		mov	R4,A
+E961  12E86B       		lcall	i_start
+E964  74D0         		mov	A,#0D0H
+E966  12E887       		lcall	i_wr
+E969  40C1         		jc	rtcw_n
+E96B  E50B         		mov	A,temp1
+E96D  12E887       		lcall	i_wr
+E970  40BA         		jc	rtcw_n
+E972  EC           		mov	A,R4
+E973  12E887       		lcall	i_wr
+E976  40B4         		jc	rtcw_n
+E978  12E87A       		lcall	i_stop
+E97B  22           		ret
+                   
+E97C  12E87A       rtcnack:	lcall	i_stop
+E97F  7407         rtcerror:	mov	A,#7
+E981  12C030       		lcall	0C030H
+E984  7BE9         		mov	R3,#high rtcerrmsg
+E986  798B         		mov	R1,#low rtcerrmsg
+E988  02E535       		ljmp	error
+E98B  4552524F..   rtcerrmsg:	db	'ERROR: RTC NOT FOUND OR BAD ARGUMENT'
+E9AF  22           		db	22H
+                   
+                   ;----- LCD HD44780 em 4 bits via PCF8574 (P0=RS P1=RW P2=E P3=luz P4-7=D4-D7)
+E9B0  FA           lcd_pcf:	mov	R2,A			;envia o byte A ao PCF8574
+E9B1  12E86B       		lcall	i_start
+E9B4  E519         		mov	A,lcdadr
+E9B6  12E887       		lcall	i_wr
+E9B9  EA           		mov	A,R2
+E9BA  12E887       		lcall	i_wr
+E9BD  12E87A       		lcall	i_stop
+E9C0  EA           		mov	A,R2			;devolve A intacto
+E9C1  22           		ret
+E9C2  4408         lcd_nib:	orl	A,#08H			;luz ligada
+E9C4  4C           		orl	A,R4			;RS
+E9C5  12E9B0       		lcall	lcd_pcf			;E=0
+E9C8  451E         		orl	A,lcdem			;E=1  (E ou E2)
+E9CA  12E9B0       		lcall	lcd_pcf
+E9CD  54F9         		anl	A,#0F9H			;E=0 (limpa E e E2; A foi preservado pelo R2)
+E9CF  02E9B0       		ljmp	lcd_pcf
+E9D2  FB           lcd_send:	mov	R3,A			;A = byte, R4 = RS (0 comando, 1 dado)
+E9D3  54F0         		anl	A,#0F0H
+E9D5  12E9C2       		lcall	lcd_nib
+E9D8  EB           		mov	A,R3
+E9D9  C4           		swap	A
+E9DA  54F0         		anl	A,#0F0H
+E9DC  12E9C2       		lcall	lcd_nib
+E9DF  7F04         lcd_wait:	mov	R7,#4			;~2 ms (suficiente ate para CLS)
+E9E1  7E00         lw1:		mov	R6,#0
+E9E3  DEFE         lw2:		djnz	R6,lw2
+E9E5  DFFA         		djnz	R7,lw1
+E9E7  22           		ret
+E9E8  7C00         lcd_cmd:	mov	R4,#0
+E9EA  02E9D2       		ljmp	lcd_send
+E9ED  7C01         lcd_dat:	mov	R4,#1
+E9EF  02E9D2       		ljmp	lcd_send
+                   
+                   ;----- LCDINIT (endereco) colunas  -  inicia o LCD e liga PRINT ao LCD via UO 1
+                   ;      Ex.: LCDINIT (0X27) 1602    (endereco 27h ou 3Fh; tipo 1602, 2002, 2004 ou 4002)
+                   ;      (a forma antiga LCDINIT (0X27) 16 continua valendo: 16 ou 20 colunas)
+E9F2  8003         lcdinit:		sjmp	lcdinit0
+E9F4  02EA90       lcdi_e:		ljmp	lcderr
+E9F7  7439         lcdinit0:		mov	A,#39H
+E9F9  12C030       		lcall	0C030H
+E9FC  7401         		mov	A,#1
+E9FE  12C030       		lcall	0C030H
+EA01  BB00F0       		cjne	R3,#0,lcdi_e
+EA04  E9           		mov	A,R1
+EA05  60ED         		jz	lcdi_e
+EA07  20E7EA       		jb	Acc.7,lcdi_e
+EA0A  C3           		clr	C
+EA0B  33           		rlc	A			;endereco de 7 para 8 bits
+EA0C  F519         		mov	lcdadr,A
+EA0E  7439         		mov	A,#39H
+EA10  12C030       		lcall	0C030H
+EA13  7401         		mov	A,#1
+EA15  12C030       		lcall	0C030H
+EA18  891C         		mov	lcdcols,R1
+EA1A  751D02       		mov	lcdrows,#2
+EA1D  751F00       		mov	lcdtyp,#0
+EA20  751E04       		mov	lcdem,#04H
+EA23  EB           		mov	A,R3
+EA24  603B         		jz	li00			;forma antiga: so o numero de colunas
+EA26  EB           		mov	A,R3			;tipo = colunas*100+linhas: 1602 2002 2004 4002
+EA27  B40609       		cjne	A,#06H,lt2
+EA2A  E9           		mov	A,R1
+EA2B  B44230       		cjne	A,#42H,lcdi_f		;1602 = 0642h
+EA2E  751C10       		mov	lcdcols,#16
+EA31  8034         		sjmp	li0
+EA33  B40711       lt2:		cjne	A,#07H,lt3
+EA36  E9           		mov	A,R1
+EA37  751C14       		mov	lcdcols,#20
+EA3A  B4D202       		cjne	A,#0D2H,lt2b		;2002 = 07D2h
+EA3D  8028         		sjmp	li0
+EA3F  B4D41C       lt2b:		cjne	A,#0D4H,lcdi_f		;2004 = 07D4h
+EA42  751D04       		mov	lcdrows,#4
+EA45  8020         		sjmp	li0
+EA47  B40F14       lt3:		cjne	A,#0FH,lcdi_f
+EA4A  E9           		mov	A,R1
+EA4B  751C28       		mov	lcdcols,#40
+EA4E  B4A202       		cjne	A,#0A2H,lt4		;4002 = 0FA2h
+EA51  8014         		sjmp	li0
+EA53  B4A408       lt4:		cjne	A,#0A4H,lcdi_f		;4004 = 0FA4h: dois controladores
+EA56  751D04       		mov	lcdrows,#4
+EA59  751F01       		mov	lcdtyp,#1
+EA5C  8009         		sjmp	li0
+EA5E  02EA90       lcdi_f:		ljmp	lcderr
+EA61  B91403       li00:		cjne	R1,#20,li0
+EA64  751D04       		mov	lcdrows,#4
+EA67  7D19         li0:		mov	R5,#25			;espera >40 ms apos ligar
+EA69  12E9DF       li1:		lcall	lcd_wait
+EA6C  DDFB         		djnz	R5,li1
+EA6E  12EAB4       		lcall	lcd_hwinit		;inicia o controlador 1 (E)
+EA71  E51F         		mov	A,lcdtyp
+EA73  6009         		jz	li9
+EA75  751E02       		mov	lcdem,#02H		;40x4: inicia tambem o controlador 2 (E2)
+EA78  12EAB4       		lcall	lcd_hwinit
+EA7B  751E04       		mov	lcdem,#04H
+                   li9:
+EA7E  12EADD       		lcall	lcdclr
+EA81  907F30       		mov	dptr,#7F30H		;instala LJMP lcdout em 7F30H (UO 1)
+EA84  7402         		mov	A,#02H
+EA86  F0           		movx	@dptr,A
+EA87  A3           		inc	dptr
+EA88  74EB         		mov	A,#high lcdout
+EA8A  F0           		movx	@dptr,A
+EA8B  A3           		inc	dptr
+EA8C  7465         		mov	A,#low lcdout
+EA8E  F0           		movx	@dptr,A
+EA8F  22           		ret
+EA90  7407         lcderr:		mov	A,#7
+EA92  12C030       		lcall	0C030H
+EA95  7BEA         		mov	R3,#high lcderrmsg
+EA97  799C         		mov	R1,#low lcderrmsg
+EA99  02E535       		ljmp	error
+EA9C  4552524F..   lcderrmsg:	db	'ERROR: BAD LCD ARGUMENT'
+EAB3  22           		db	22H
+                   
+                   lcd_hwinit:
+EAB4  7C00         		mov	R4,#0
+EAB6  7D03         		mov	R5,#3
+EAB8  7430         li2:		mov	A,#30H			;modo 8 bits, tres vezes
+EABA  12E9C2       		lcall	lcd_nib
+EABD  12E9DF       		lcall	lcd_wait
+EAC0  12E9DF       		lcall	lcd_wait
+EAC3  DDF3         		djnz	R5,li2
+EAC5  7420         		mov	A,#20H			;passa para 4 bits
+EAC7  12E9C2       		lcall	lcd_nib
+EACA  12E9DF       		lcall	lcd_wait
+EACD  7428         		mov	A,#28H			;4 bits, 2 linhas, 5x8
+EACF  12E9E8       		lcall	lcd_cmd
+EAD2  740C         		mov	A,#0CH			;display ligado, sem cursor
+EAD4  12E9E8       		lcall	lcd_cmd
+EAD7  7406         		mov	A,#06H			;cursor anda para a direita
+EAD9  12E9E8       		lcall	lcd_cmd
+EADC  22           		ret
+                   
+EADD  E51F         lcdclr:		mov	A,lcdtyp
+EADF  600B         		jz	lcl1
+EAE1  751E02       		mov	lcdem,#02H		;40x4: limpa o 2o controlador tambem
+EAE4  7401         		mov	A,#01H
+EAE6  12E9E8       		lcall	lcd_cmd
+EAE9  751E04       		mov	lcdem,#04H
+EAEC  7401         lcl1:		mov	A,#01H
+EAEE  12E9E8       		lcall	lcd_cmd
+EAF1  751A00       		mov	lcdrow,#0
+EAF4  751B00       		mov	lcdcol,#0
+EAF7  22           		ret
+EAF8  02EADD       lcdcls:		ljmp	lcdclr
+                   
+                   ;----- posiciona o cursor: R1 = linha (0..3), R2 = coluna ----------------------
+EAFB  E9           lcd_goto2:	mov	A,R1
+EAFC  F51A         		mov	lcdrow,A
+EAFE  8A1B         		mov	lcdcol,R2
+EB00  E51F         		mov	A,lcdtyp
+EB02  600E         		jz	lg1
+EB04  751E04       		mov	lcdem,#04H		;40x4: linhas 0-1 no controlador 1, 2-3 no controlador 2
+EB07  E9           		mov	A,R1
+EB08  30E103       		jnb	Acc.1,lg0
+EB0B  751E02       		mov	lcdem,#02H
+EB0E  5401         lg0:		anl	A,#1
+EB10  8001         		sjmp	lg2
+EB12  E9           lg1:		mov	A,R1
+EB13  90EB1E       lg2:		mov	dptr,#rowtab
+EB16  93           		movc	A,@A+dptr		;endereco DDRAM do inicio da linha
+EB17  251B         		add	A,lcdcol
+EB19  4480         		orl	A,#80H
+EB1B  02E9E8       		ljmp	lcd_cmd
+EB1E  00401454     rowtab:		db	00H,40H,14H,54H		;16x2 e 20x4
+                   
+                   ;----- LCDPOS (linha) coluna  -  linha 0..3, coluna 0..19 --------------------
+EB22  8003         lcdpos:		sjmp	lpos0
+EB24  02EA90       lpos_e:		ljmp	lcderr
+EB27  7439         lpos0:		mov	A,#39H
+EB29  12C030       		lcall	0C030H
+EB2C  7401         		mov	A,#1
+EB2E  12C030       		lcall	0C030H
+EB31  BB00F0       		cjne	R3,#0,lpos_e
+EB34  890B         		mov	temp1,R1
+EB36  7439         		mov	A,#39H
+EB38  12C030       		lcall	0C030H
+EB3B  7401         		mov	A,#1
+EB3D  12C030       		lcall	0C030H
+EB40  BB00E1       		cjne	R3,#0,lpos_e
+EB43  E9           		mov	A,R1
+EB44  FA           		mov	R2,A
+EB45  A90B         		mov	R1,temp1
+EB47  E9           		mov	A,R1
+EB48  C3           		clr	C
+EB49  9404         		subb	A,#4
+EB4B  50D7         		jnc	lpos_e
+EB4D  80AC         		sjmp	lcd_goto2
+                   
+                   ;----- LCDCHR codigo  -  escreve um caractere (codigo ASCII) ------------------
+EB4F  8003         lcdchr:		sjmp	lcdchr0
+EB51  02EA90       lcdc_e:		ljmp	lcderr
+EB54  7439         lcdchr0:		mov	A,#39H
+EB56  12C030       		lcall	0C030H
+EB59  7401         		mov	A,#1
+EB5B  12C030       		lcall	0C030H
+EB5E  BB00F0       		cjne	R3,#0,lcdc_e
+EB61  E9           		mov	A,R1
+EB62  02EB65       		ljmp	lcdout
+                   
+                   ;----- lcdout: chamado pelo BASIC (UO 1) para cada caractere do PRINT ---------
+                   ;      CR volta ao inicio da proxima linha; LF e ignorado; FF limpa a tela.
+EB65  C0D0         lcdout:		push	PSW			;preserva tudo que o BASIC possa estar usando
+EB67  C0F0         		push	B
+EB69  C082         		push	DPL
+EB6B  C083         		push	DPH
+EB6D  C000         		push	00H
+EB6F  C001         		push	01H
+EB71  C002         		push	02H
+EB73  C003         		push	03H
+EB75  C004         		push	04H
+EB77  C005         		push	05H
+EB79  C006         		push	06H
+EB7B  C007         		push	07H
+EB7D  12EB99       		lcall	lcdout0
+EB80  D007         		pop	07H
+EB82  D006         		pop	06H
+EB84  D005         		pop	05H
+EB86  D004         		pop	04H
+EB88  D003         		pop	03H
+EB8A  D002         		pop	02H
+EB8C  D001         		pop	01H
+EB8E  D000         		pop	00H
+EB90  D083         		pop	DPH
+EB92  D082         		pop	DPL
+EB94  D0F0         		pop	B
+EB96  D0D0         		pop	PSW
+EB98  22           		ret
+EB99  B40A01       lcdout0:		cjne	A,#0AH,lo1
+EB9C  22           		ret
+EB9D  B40D0D       lo1:		cjne	A,#0DH,lo2
+EBA0  E51A         		mov	A,lcdrow
+EBA2  04           		inc	A
+EBA3  B51D01       		cjne	A,lcdrows,lo1b
+EBA6  E4           		clr	A
+EBA7  F9           lo1b:		mov	R1,A
+EBA8  7A00         		mov	R2,#0
+EBAA  02EAFB       		ljmp	lcd_goto2
+EBAD  B40C03       lo2:		cjne	A,#0CH,lo3
+EBB0  02EADD       		ljmp	lcdclr
+EBB3  C0E0         lo3:		push	ACC
+EBB5  E51B         		mov	A,lcdcol
+EBB7  B51C00       		cjne	A,lcdcols,lo3a		;chegou ao fim da linha: vai para a proxima
+EBBA  400D         lo3a:		jc	lo4
+EBBC  E51A         		mov	A,lcdrow
+EBBE  04           		inc	A
+EBBF  B51D01       		cjne	A,lcdrows,lo3b
+EBC2  E4           		clr	A
+EBC3  F9           lo3b:		mov	R1,A
+EBC4  7A00         		mov	R2,#0
+EBC6  12EAFB       		lcall	lcd_goto2
+EBC9  D0E0         lo4:		pop	ACC
+EBCB  051B         		inc	lcdcol
+EBCD  02E9ED       		ljmp	lcd_dat
+                   
+                   
+                   ;----- BEEP freq, ms  -  tom de freq Hz durante ms milissegundos no pino P3.5 --
+                   ;      (T1, no CN1). freq: 40 a 10239 Hz. ms: 0 a 65535 (0 nao faz nada).
+                   ;      Onda quadrada por software: o tom e a duracao tem erro de uns 5 %.
+                   ;      Ao terminar o pino fica em nivel BAIXO (nao deixa corrente no buzzer).
+                   BUZZ		bit	0B5H			;P3.5
+EBD0  8003         beep:		sjmp	beep0
+EBD2  02ECB9       beep_e:		ljmp	beeperr
+EBD5  7439         beep0:		mov	A,#39H			;freq
+EBD7  12C030       		lcall	0C030H
+EBDA  7401         		mov	A,#1			;-> R3:R1
+EBDC  12C030       		lcall	0C030H
+EBDF  907D04       		mov	DPTR,#7D04H		;guarda freq em 7D04h
+EBE2  E9           		mov	A,R1
+EBE3  F0           		movx	@DPTR,A
+EBE4  A3           		inc	DPTR
+EBE5  EB           		mov	A,R3
+EBE6  F0           		movx	@DPTR,A
+EBE7  12EC99       		lcall	skipcomma		;pula espacos e a virgula entre os argumentos
+EBEA  7439         		mov	A,#39H			;ms
+EBEC  12C030       		lcall	0C030H
+EBEF  7401         		mov	A,#1
+EBF1  12C030       		lcall	0C030H
+EBF4  890B         		mov	temp1,R1
+EBF6  8B18         		mov	status,R3
+EBF8  907D04       		mov	DPTR,#7D04H		;recupera freq em R3:R1
+EBFB  E0           		movx	A,@DPTR
+EBFC  F9           		mov	R1,A
+EBFD  A3           		inc	DPTR
+EBFE  E0           		movx	A,@DPTR
+EBFF  FB           		mov	R3,A
+EC00  E50B         		mov	A,temp1
+EC02  4518         		orl	A,status
+EC04  7001         		jnz	beep2
+EC06  22           		ret				;ms = 0: nada a fazer
+                   beep2:
+EC07  EB           		mov	A,R3
+EC08  C3           		clr	C
+EC09  9428         		subb	A,#28H
+EC0B  50C5         		jnc	beep_e			;freq >= 10240
+EC0D  EB           		mov	A,R3
+EC0E  7006         		jnz	beep1
+EC10  E9           		mov	A,R1
+EC11  C3           		clr	C
+EC12  9428         		subb	A,#40
+EC14  40BC         		jc	beep_e			;freq < 40
+EC16  7A03         beep1:		mov	R2,#03H			;N = 222650 / freq - 18 (por subtracoes; constantes calibradas)
+EC18  7C65         		mov	R4,#65H
+EC1A  7DBA         		mov	R5,#0BAH
+EC1C  7E00         		mov	R6,#00H
+EC1E  7F00         		mov	R7,#00H
+EC20  ED           bdiv:		mov	A,R5
+EC21  C3           		clr	C
+EC22  99           		subb	A,R1
+EC23  FD           		mov	R5,A
+EC24  EC           		mov	A,R4
+EC25  9B           		subb	A,R3
+EC26  FC           		mov	R4,A
+EC27  EA           		mov	A,R2
+EC28  9400         		subb	A,#00H
+EC2A  FA           		mov	R2,A
+EC2B  4007         		jc	bdone
+EC2D  0F           		inc	R7
+EC2E  BF00EF       		cjne	R7,#00H,bdiv
+EC31  0E           		inc	R6
+EC32  80EC         		sjmp	bdiv
+EC34  EF           bdone:		mov	A,R7			;N - correcao do tempo gasto pelo laco
+EC35  C3           		clr	C
+EC36  9412         		subb	A,#18
+EC38  FF           		mov	R7,A
+EC39  EE           		mov	A,R6
+EC3A  9400         		subb	A,#00H
+EC3C  FE           		mov	R6,A
+EC3D  5004         		jnc	bn_ok			;se ficou negativo, N = 1
+EC3F  7E00         		mov	R6,#00H
+EC41  7F01         		mov	R7,#01H
+EC43  907D00       bn_ok:		mov	DPTR,#7D00H		;guarda N em 7D00h (RAM reservada)
+EC46  EF           		mov	A,R7
+EC47  F0           		movx	@DPTR,A
+EC48  A3           		inc	DPTR
+EC49  EE           		mov	A,R6
+EC4A  F0           		movx	@DPTR,A
+EC4B  E9           		mov	A,R1			;R3:R1 = 2 x freq
+EC4C  29           		add	A,R1
+EC4D  F9           		mov	R1,A
+EC4E  EB           		mov	A,R3
+EC4F  3B           		addc	A,R3
+EC50  FB           		mov	R3,A
+EC51  7E00         		mov	R6,#00H			;acumulador (R6:R7)
+EC53  7F00         		mov	R7,#00H
+EC55  EF           bms:		mov	A,R7			;acc = acc + 2f ; c = acc / 1000
+EC56  29           		add	A,R1
+EC57  FF           		mov	R7,A
+EC58  EE           		mov	A,R6
+EC59  3B           		addc	A,R3
+EC5A  FE           		mov	R6,A
+EC5B  7800         		mov	R0,#00H
+EC5D  EF           bc1:		mov	A,R7
+EC5E  C3           		clr	C
+EC5F  94E8         		subb	A,#0E8H
+EC61  FA           		mov	R2,A
+EC62  EE           		mov	A,R6
+EC63  9403         		subb	A,#03H
+EC65  4006         		jc	bc2
+EC67  FE           		mov	R6,A
+EC68  EA           		mov	A,R2
+EC69  FF           		mov	R7,A
+EC6A  08           		inc	R0
+EC6B  80F0         		sjmp	bc1
+EC6D  E8           bc2:		mov	A,R0
+EC6E  6015         		jz	bnext
+EC70  B2B5         		cpl	BUZZ			;meio periodo
+EC72  907D00       		mov	DPTR,#7D00H
+EC75  E0           		movx	A,@DPTR
+EC76  FC           		mov	R4,A
+EC77  A3           		inc	DPTR
+EC78  E0           		movx	A,@DPTR
+EC79  FD           		mov	R5,A
+EC7A  EC           		mov	A,R4
+EC7B  6001         		jz	bd0
+EC7D  0D           		inc	R5
+EC7E  DCFE         bd0:		djnz	R4,bd0
+EC80  DDFC         		djnz	R5,bd0
+EC82  18           		dec	R0
+EC83  80E8         		sjmp	bc2
+EC85  E50B         bnext:		mov	A,temp1			;ms = ms - 1
+EC87  C3           		clr	C
+EC88  9401         		subb	A,#1
+EC8A  F50B         		mov	temp1,A
+EC8C  E518         		mov	A,status
+EC8E  9400         		subb	A,#0
+EC90  F518         		mov	status,A
+EC92  450B         		orl	A,temp1
+EC94  70BF         		jnz	bms
+EC96  C2B5         beep_x:		clr	BUZZ
+EC98  22           		ret
+                   
+                   ;----- skipcomma: avanca o ponteiro de texto do BASIC sobre espacos e UMA virgula
+                   ;      (o servico 39H do BASIC nao aceita virgula; o ponteiro fica em 08h/0Ah)
+EC99  850882       skipcomma:	mov	DPL,08H
+EC9C  850A83       		mov	DPH,0AH
+EC9F  E0           		movx	A,@DPTR
+ECA0  B4200A       		cjne	A,#' ',skc1
+ECA3  0508         		inc	08H
+ECA5  E508         		mov	A,08H
+ECA7  70F0         		jnz	skipcomma
+ECA9  050A         		inc	0AH
+ECAB  80EC         		sjmp	skipcomma
+ECAD  B42C08       skc1:		cjne	A,#',',skc9
+ECB0  0508         		inc	08H
+ECB2  E508         		mov	A,08H
+ECB4  7002         		jnz	skc9
+ECB6  050A         		inc	0AH
+ECB8  22           skc9:		ret
+                   
+ECB9  7407         beeperr:	mov	A,#7
+ECBB  12C030       		lcall	0C030H
+ECBE  7BEC         		mov	R3,#high beepmsg
+ECC0  79C5         		mov	R1,#low beepmsg
+ECC2  02E535       		ljmp	error
+ECC5  4552524F..   beepmsg:	db	'ERROR: BEEP FREQ 40-10239, MS 0-65535'
+ECEA  22           		db	22H
+                   
+                   
+                   ; ===================== SD/FAT - nucleo =====================
+                   SCK	BIT	92H
+                   MOSI	BIT	93H
+                   MISO	BIT	94H
+                   CS	BIT	0B3H
+                   BUF	EQU	7D00H
+                   LBA	EQU	7F40H
+                   SDHC	EQU	7F44H
+                   CNT	EQU	7F45H
+                   FTYPE	EQU	7F46H
+                   SPC	EQU	7F47H
+                   NFATS	EQU	7F48H
+                   DIRIDX	EQU	7F49H
+                   CURSC	EQU	7F4AH
+                   MNTOK	EQU	7F4BH
+                   FATLBA	EQU	7F4CH
+                   FATSZ	EQU	7F50H
+                   ROOTLBA	EQU	7F54H
+                   DATALBA	EQU	7F58H
+                   ROOTCL	EQU	7F5CH
+                   CURCL	EQU	7F60H
+                   CURLBA	EQU	7F64H
+                   DLEFT	EQU	7F68H
+                   RSECS	EQU	7F6CH
+                   FCLUS	EQU	7F70H
+                   FSIZE	EQU	7F74H
+                   NAME	EQU	7F78H
+                   FOFF	EQU	7F83H
+                   PART	EQU	7F84H
+                   CARG	EQU	7F88H
+                   DIRSEC	EQU	7F8CH
+                   DIRFI	EQU	7F90H
+                   DEST	EQU	7F91H
+                   FREECL	EQU	7F93H
+                   LASTCL	EQU	7F97H
+                   T1	EQU	7F9BH
+                   T2	EQU	7F9FH
+                   
+                   ; ---------- 32 bits: big-endian em XRAM, R4..R7 (R4=MSB) ----------
+ECEB  E0           ld32:	MOVX	A,@DPTR
+ECEC  FC           	MOV	R4,A
+ECED  A3           	INC	DPTR
+ECEE  E0           	MOVX	A,@DPTR
+ECEF  FD           	MOV	R5,A
+ECF0  A3           	INC	DPTR
+ECF1  E0           	MOVX	A,@DPTR
+ECF2  FE           	MOV	R6,A
+ECF3  A3           	INC	DPTR
+ECF4  E0           	MOVX	A,@DPTR
+ECF5  FF           	MOV	R7,A
+ECF6  22           	RET
+ECF7  EC           st32:	MOV	A,R4
+ECF8  F0           	MOVX	@DPTR,A
+ECF9  A3           	INC	DPTR
+ECFA  ED           	MOV	A,R5
+ECFB  F0           	MOVX	@DPTR,A
+ECFC  A3           	INC	DPTR
+ECFD  EE           	MOV	A,R6
+ECFE  F0           	MOVX	@DPTR,A
+ECFF  A3           	INC	DPTR
+ED00  EF           	MOV	A,R7
+ED01  F0           	MOVX	@DPTR,A
+ED02  22           	RET
+                   ; le 4 bytes little-endian de (DPTR) para R4..R7
+ED03  E0           ldle32:	MOVX	A,@DPTR
+ED04  FF           	MOV	R7,A
+ED05  A3           	INC	DPTR
+ED06  E0           	MOVX	A,@DPTR
+ED07  FE           	MOV	R6,A
+ED08  A3           	INC	DPTR
+ED09  E0           	MOVX	A,@DPTR
+ED0A  FD           	MOV	R5,A
+ED0B  A3           	INC	DPTR
+ED0C  E0           	MOVX	A,@DPTR
+ED0D  FC           	MOV	R4,A
+ED0E  22           	RET
+ED0F  E0           ldle16:	MOVX	A,@DPTR
+ED10  FF           	MOV	R7,A
+ED11  A3           	INC	DPTR
+ED12  E0           	MOVX	A,@DPTR
+ED13  FE           	MOV	R6,A
+ED14  7D00         	MOV	R5,#0
+ED16  7C00         	MOV	R4,#0
+ED18  22           	RET
+                   ; R4..R7 += (DPTR)
+ED19  A3           add32m:	INC	DPTR
+ED1A  A3           	INC	DPTR
+ED1B  A3           	INC	DPTR
+ED1C  E0           	MOVX	A,@DPTR
+ED1D  2F           	ADD	A,R7
+ED1E  FF           	MOV	R7,A
+ED1F  1582         	DEC	DPL
+ED21  E0           	MOVX	A,@DPTR
+ED22  3E           	ADDC	A,R6
+ED23  FE           	MOV	R6,A
+ED24  1582         	DEC	DPL
+ED26  E0           	MOVX	A,@DPTR
+ED27  3D           	ADDC	A,R5
+ED28  FD           	MOV	R5,A
+ED29  1582         	DEC	DPL
+ED2B  E0           	MOVX	A,@DPTR
+ED2C  3C           	ADDC	A,R4
+ED2D  FC           	MOV	R4,A
+ED2E  22           	RET
+                   ; R4..R7 -= (DPTR); C=1 se houve emprestimo
+ED2F  A3           sub32m:	INC	DPTR
+ED30  A3           	INC	DPTR
+ED31  A3           	INC	DPTR
+ED32  E0           	MOVX	A,@DPTR
+ED33  FB           	MOV	R3,A
+ED34  C3           	CLR	C
+ED35  EF           	MOV	A,R7
+ED36  9B           	SUBB	A,R3
+ED37  FF           	MOV	R7,A
+ED38  1582         	DEC	DPL
+ED3A  E0           	MOVX	A,@DPTR
+ED3B  FB           	MOV	R3,A
+ED3C  EE           	MOV	A,R6
+ED3D  9B           	SUBB	A,R3
+ED3E  FE           	MOV	R6,A
+ED3F  1582         	DEC	DPL
+ED41  E0           	MOVX	A,@DPTR
+ED42  FB           	MOV	R3,A
+ED43  ED           	MOV	A,R5
+ED44  9B           	SUBB	A,R3
+ED45  FD           	MOV	R5,A
+ED46  1582         	DEC	DPL
+ED48  E0           	MOVX	A,@DPTR
+ED49  FB           	MOV	R3,A
+ED4A  EC           	MOV	A,R4
+ED4B  9B           	SUBB	A,R3
+ED4C  FC           	MOV	R4,A
+ED4D  22           	RET
+ED4E  C3           shr32:	CLR	C
+ED4F  EC           	MOV	A,R4
+ED50  13           	RRC	A
+ED51  FC           	MOV	R4,A
+ED52  ED           	MOV	A,R5
+ED53  13           	RRC	A
+ED54  FD           	MOV	R5,A
+ED55  EE           	MOV	A,R6
+ED56  13           	RRC	A
+ED57  FE           	MOV	R6,A
+ED58  EF           	MOV	A,R7
+ED59  13           	RRC	A
+ED5A  FF           	MOV	R7,A
+ED5B  22           	RET
+ED5C  0F           inc32:	INC	R7
+ED5D  EF           	MOV	A,R7
+ED5E  7009         	JNZ	i32x
+ED60  0E           	INC	R6
+ED61  EE           	MOV	A,R6
+ED62  7005         	JNZ	i32x
+ED64  0D           	INC	R5
+ED65  ED           	MOV	A,R5
+ED66  7001         	JNZ	i32x
+ED68  0C           	INC	R4
+ED69  22           i32x:	RET
+ED6A  C3           dec32:	CLR	C
+ED6B  EF           	MOV	A,R7
+ED6C  9401         	SUBB	A,#1
+ED6E  FF           	MOV	R7,A
+ED6F  EE           	MOV	A,R6
+ED70  9400         	SUBB	A,#0
+ED72  FE           	MOV	R6,A
+ED73  ED           	MOV	A,R5
+ED74  9400         	SUBB	A,#0
+ED76  FD           	MOV	R5,A
+ED77  EC           	MOV	A,R4
+ED78  9400         	SUBB	A,#0
+ED7A  FC           	MOV	R4,A
+ED7B  22           	RET
+ED7C  C3           shl32:	CLR	C
+ED7D  EF           	MOV	A,R7
+ED7E  33           	RLC	A
+ED7F  FF           	MOV	R7,A
+ED80  EE           	MOV	A,R6
+ED81  33           	RLC	A
+ED82  FE           	MOV	R6,A
+ED83  ED           	MOV	A,R5
+ED84  33           	RLC	A
+ED85  FD           	MOV	R5,A
+ED86  EC           	MOV	A,R4
+ED87  33           	RLC	A
+ED88  FC           	MOV	R4,A
+ED89  22           	RET
+                   ; Z (A=0) se R4..R7 = 0
+ED8A  EC           isz32:	MOV	A,R4
+ED8B  4D           	ORL	A,R5
+ED8C  4E           	ORL	A,R6
+ED8D  4F           	ORL	A,R7
+ED8E  22           	RET
+                   ; LBA := R4..R7
+ED8F  907F40       setlba:	MOV	DPTR,#LBA
+ED92  02ECF7       	LJMP	st32
+ED95  907F91       setbuf:	MOV	DPTR,#DEST
+ED98  747D         	MOV	A,#HIGH BUF
+ED9A  F0           	MOVX	@DPTR,A
+ED9B  A3           	INC	DPTR
+ED9C  7400         	MOV	A,#LOW BUF
+ED9E  F0           	MOVX	@DPTR,A
+ED9F  22           	RET
+                   
+                   ; ---------- SPI ----------
+EDA0  7E08         spibyte: MOV	R6,#8
+EDA2  33           sb1:	RLC	A
+EDA3  9293         	MOV	MOSI,C
+EDA5  D292         	SETB	SCK
+EDA7  A294         	MOV	C,MISO
+EDA9  CD           	XCH	A,R5
+EDAA  33           	RLC	A
+EDAB  CD           	XCH	A,R5
+EDAC  C292         	CLR	SCK
+EDAE  DEF2         	DJNZ	R6,sb1
+EDB0  ED           	MOV	A,R5
+EDB1  22           	RET
+                   
+                   ; R4=cmd, CARG=arg, R3=crc -> R7=R1
+EDB2  74FF         sdcmd:	MOV	A,#0FFH
+EDB4  12EDA0       	LCALL	spibyte
+EDB7  EC           	MOV	A,R4
+EDB8  4440         	ORL	A,#40H
+EDBA  12EDA0       	LCALL	spibyte
+EDBD  907F88       	MOV	DPTR,#CARG
+EDC0  E0           	MOVX	A,@DPTR
+EDC1  12EDA0       	LCALL	spibyte
+EDC4  A3           	INC	DPTR
+EDC5  E0           	MOVX	A,@DPTR
+EDC6  12EDA0       	LCALL	spibyte
+EDC9  A3           	INC	DPTR
+EDCA  E0           	MOVX	A,@DPTR
+EDCB  12EDA0       	LCALL	spibyte
+EDCE  A3           	INC	DPTR
+EDCF  E0           	MOVX	A,@DPTR
+EDD0  12EDA0       	LCALL	spibyte
+EDD3  EB           	MOV	A,R3
+EDD4  12EDA0       	LCALL	spibyte
+EDD7  7A10         	MOV	R2,#16
+EDD9  74FF         sc1:	MOV	A,#0FFH
+EDDB  12EDA0       	LCALL	spibyte
+EDDE  30E702       	JNB	ACC.7,sc2
+EDE1  DAF6         	DJNZ	R2,sc1
+EDE3  FF           sc2:	MOV	R7,A
+EDE4  22           	RET
+                   ; CARG := R0..R3 (R0=MSB)
+EDE5  907F88       setarg:	MOV	DPTR,#CARG
+EDE8  E8           	MOV	A,R0
+EDE9  F0           	MOVX	@DPTR,A
+EDEA  A3           	INC	DPTR
+EDEB  E9           	MOV	A,R1
+EDEC  F0           	MOVX	@DPTR,A
+EDED  A3           	INC	DPTR
+EDEE  EA           	MOV	A,R2
+EDEF  F0           	MOVX	@DPTR,A
+EDF0  A3           	INC	DPTR
+EDF1  EB           	MOV	A,R3
+EDF2  F0           	MOVX	@DPTR,A
+EDF3  22           	RET
+                   
+                   ; R7=0 ok 1 sem cartao 2 CMD8 3 timeout ACMD41
+EDF4  D2B3         sdinit:	SETB	CS
+EDF6  C292         	CLR	SCK
+EDF8  D293         	SETB	MOSI
+EDFA  D294         	SETB	MISO
+EDFC  7A0A         	MOV	R2,#10
+EDFE  74FF         si1:	MOV	A,#0FFH
+EE00  12EDA0       	LCALL	spibyte
+EE03  DAF9         	DJNZ	R2,si1
+EE05  C2B3         	CLR	CS
+EE07  7800         	MOV	R0,#0
+EE09  7900         	MOV	R1,#0
+EE0B  7A00         	MOV	R2,#0
+EE0D  7B00         	MOV	R3,#0
+EE0F  12EDE5       	LCALL	setarg
+EE12  7C00         	MOV	R4,#0
+EE14  7B95         	MOV	R3,#95H
+EE16  12EDB2       	LCALL	sdcmd
+EE19  EF           	MOV	A,R7
+EE1A  6401         	XRL	A,#1
+EE1C  6005         	JZ	si0
+EE1E  7F01         	MOV	R7,#1
+EE20  02EEB1       	LJMP	sierr
+EE23  7800         si0:	MOV	R0,#0
+EE25  7900         	MOV	R1,#0
+EE27  7A01         	MOV	R2,#1
+EE29  7BAA         	MOV	R3,#0AAH
+EE2B  12EDE5       	LCALL	setarg
+EE2E  7C08         	MOV	R4,#8
+EE30  7B87         	MOV	R3,#87H
+EE32  12EDB2       	LCALL	sdcmd
+EE35  EF           	MOV	A,R7
+EE36  6401         	XRL	A,#1
+EE38  6005         	JZ	si0b
+EE3A  7F02         	MOV	R7,#2
+EE3C  02EEB1       	LJMP	sierr
+EE3F  7A04         si0b:	MOV	R2,#4
+EE41  74FF         si2:	MOV	A,#0FFH
+EE43  12EDA0       	LCALL	spibyte
+EE46  DAF9         	DJNZ	R2,si2
+EE48  907F45       	MOV	DPTR,#CNT
+EE4B  E4           	CLR	A
+EE4C  F0           	MOVX	@DPTR,A
+EE4D  7800         si3:	MOV	R0,#0
+EE4F  7900         	MOV	R1,#0
+EE51  7A00         	MOV	R2,#0
+EE53  7B00         	MOV	R3,#0
+EE55  12EDE5       	LCALL	setarg
+EE58  7C37         	MOV	R4,#55
+EE5A  7B65         	MOV	R3,#65H
+EE5C  12EDB2       	LCALL	sdcmd
+EE5F  7840         	MOV	R0,#40H
+EE61  7900         	MOV	R1,#0
+EE63  7A00         	MOV	R2,#0
+EE65  7B00         	MOV	R3,#0
+EE67  12EDE5       	LCALL	setarg
+EE6A  7C29         	MOV	R4,#41
+EE6C  7B77         	MOV	R3,#77H
+EE6E  12EDB2       	LCALL	sdcmd
+EE71  EF           	MOV	A,R7
+EE72  600D         	JZ	si4
+EE74  907F45       	MOV	DPTR,#CNT
+EE77  E0           	MOVX	A,@DPTR
+EE78  04           	INC	A
+EE79  F0           	MOVX	@DPTR,A
+EE7A  70D1         	JNZ	si3
+EE7C  7F03         	MOV	R7,#3
+EE7E  02EEB1       	LJMP	sierr
+EE81  7800         si4:	MOV	R0,#0
+EE83  7900         	MOV	R1,#0
+EE85  7A00         	MOV	R2,#0
+EE87  7B00         	MOV	R3,#0
+EE89  12EDE5       	LCALL	setarg
+EE8C  7C3A         	MOV	R4,#58
+EE8E  7BFD         	MOV	R3,#0FDH
+EE90  12EDB2       	LCALL	sdcmd
+EE93  74FF         	MOV	A,#0FFH
+EE95  12EDA0       	LCALL	spibyte
+EE98  5440         	ANL	A,#40H
+EE9A  907F44       	MOV	DPTR,#SDHC
+EE9D  F0           	MOVX	@DPTR,A
+EE9E  7A03         	MOV	R2,#3
+EEA0  74FF         si5:	MOV	A,#0FFH
+EEA2  12EDA0       	LCALL	spibyte
+EEA5  DAF9         	DJNZ	R2,si5
+EEA7  D2B3         	SETB	CS
+EEA9  74FF         	MOV	A,#0FFH
+EEAB  12EDA0       	LCALL	spibyte
+EEAE  7F00         	MOV	R7,#0
+EEB0  22           	RET
+EEB1  D2B3         sierr:	SETB	CS
+EEB3  22           	RET
+                   
+                   ; LBA -> CARG (SDSC: x512)
+EEB4  907F40       lba2arg: MOV	DPTR,#LBA
+EEB7  12ECEB       	LCALL	ld32
+EEBA  907F44       	MOV	DPTR,#SDHC
+EEBD  E0           	MOVX	A,@DPTR
+EEBE  700B         	JNZ	la1
+EEC0  ED           	MOV	A,R5
+EEC1  FC           	MOV	R4,A
+EEC2  EE           	MOV	A,R6
+EEC3  FD           	MOV	R5,A
+EEC4  EF           	MOV	A,R7
+EEC5  FE           	MOV	R6,A
+EEC6  7F00         	MOV	R7,#0
+EEC8  12ED7C       	LCALL	shl32
+EECB  907F88       la1:	MOV	DPTR,#CARG
+EECE  02ECF7       	LJMP	st32
+                   
+                   ; le setor LBA para (DEST). R7=0 ok
+EED1  12EEB4       rdsec:	LCALL	lba2arg
+EED4  C2B3         	CLR	CS
+EED6  7C11         	MOV	R4,#17
+EED8  7BFF         	MOV	R3,#0FFH
+EEDA  12EDB2       	LCALL	sdcmd
+EEDD  EF           	MOV	A,R7
+EEDE  7045         	JNZ	rd9
+EEE0  7A00         	MOV	R2,#0
+EEE2  7B00         	MOV	R3,#0
+EEE4  74FF         rd1:	MOV	A,#0FFH
+EEE6  12EDA0       	LCALL	spibyte
+EEE9  B4FE02       	CJNE	A,#0FEH,rd2
+EEEC  8009         	SJMP	rd3
+EEEE  DAF4         rd2:	DJNZ	R2,rd1
+EEF0  DBF2         	DJNZ	R3,rd1
+EEF2  7F02         	MOV	R7,#2
+EEF4  D2B3         	SETB	CS
+EEF6  22           	RET
+EEF7  907F91       rd3:	MOV	DPTR,#DEST
+EEFA  E0           	MOVX	A,@DPTR
+EEFB  F8           	MOV	R0,A
+EEFC  A3           	INC	DPTR
+EEFD  E0           	MOVX	A,@DPTR
+EEFE  F582         	MOV	DPL,A
+EF00  8883         	MOV	DPH,R0
+EF02  7A00         	MOV	R2,#0
+EF04  7B02         	MOV	R3,#2
+EF06  74FF         rd4:	MOV	A,#0FFH
+EF08  12EDA0       	LCALL	spibyte
+EF0B  F0           	MOVX	@DPTR,A
+EF0C  A3           	INC	DPTR
+EF0D  DAF7         	DJNZ	R2,rd4
+EF0F  DBF5         	DJNZ	R3,rd4
+EF11  74FF         	MOV	A,#0FFH
+EF13  12EDA0       	LCALL	spibyte
+EF16  74FF         	MOV	A,#0FFH
+EF18  12EDA0       	LCALL	spibyte
+EF1B  D2B3         	SETB	CS
+EF1D  74FF         	MOV	A,#0FFH
+EF1F  12EDA0       	LCALL	spibyte
+EF22  7F00         	MOV	R7,#0
+EF24  22           	RET
+EF25  D2B3         rd9:	SETB	CS
+EF27  7F01         	MOV	R7,#1
+EF29  22           	RET
+                   
+                   ; grava setor LBA a partir de (DEST). R7=0 ok
+EF2A  12EEB4       wrsec:	LCALL	lba2arg
+EF2D  C2B3         	CLR	CS
+EF2F  7C18         	MOV	R4,#24
+EF31  7BFF         	MOV	R3,#0FFH
+EF33  12EDB2       	LCALL	sdcmd
+EF36  EF           	MOV	A,R7
+EF37  7057         	JNZ	wr9
+EF39  74FF         	MOV	A,#0FFH
+EF3B  12EDA0       	LCALL	spibyte
+EF3E  74FE         	MOV	A,#0FEH
+EF40  12EDA0       	LCALL	spibyte
+EF43  907F91       	MOV	DPTR,#DEST
+EF46  E0           	MOVX	A,@DPTR
+EF47  F8           	MOV	R0,A
+EF48  A3           	INC	DPTR
+EF49  E0           	MOVX	A,@DPTR
+EF4A  F582         	MOV	DPL,A
+EF4C  8883         	MOV	DPH,R0
+EF4E  7A00         	MOV	R2,#0
+EF50  7B02         	MOV	R3,#2
+EF52  E0           wr1:	MOVX	A,@DPTR
+EF53  12EDA0       	LCALL	spibyte
+EF56  A3           	INC	DPTR
+EF57  DAF9         	DJNZ	R2,wr1
+EF59  DBF7         	DJNZ	R3,wr1
+EF5B  74FF         	MOV	A,#0FFH
+EF5D  12EDA0       	LCALL	spibyte
+EF60  74FF         	MOV	A,#0FFH
+EF62  12EDA0       	LCALL	spibyte
+EF65  74FF         	MOV	A,#0FFH
+EF67  12EDA0       	LCALL	spibyte
+EF6A  541F         	ANL	A,#1FH
+EF6C  B40512       	CJNE	A,#5,wr8
+EF6F  7A00         	MOV	R2,#0
+EF71  7B00         	MOV	R3,#0
+EF73  74FF         wr2:	MOV	A,#0FFH
+EF75  12EDA0       	LCALL	spibyte
+EF78  B4FF02       	CJNE	A,#0FFH,wr3
+EF7B  8009         	SJMP	wr7
+EF7D  DAF4         wr3:	DJNZ	R2,wr2
+EF7F  DBF2         	DJNZ	R3,wr2
+EF81  D2B3         wr8:	SETB	CS
+EF83  7F02         	MOV	R7,#2
+EF85  22           	RET
+EF86  D2B3         wr7:	SETB	CS
+EF88  74FF         	MOV	A,#0FFH
+EF8A  12EDA0       	LCALL	spibyte
+EF8D  7F00         	MOV	R7,#0
+EF8F  22           	RET
+EF90  D2B3         wr9:	SETB	CS
+EF92  7F01         	MOV	R7,#1
+EF94  22           	RET
+                   
+                   ; ===================== FAT =====================
+                   ; monta o volume. R7=0 ok; 1 erro SD; 2 sem FAT valida/FAT12
+EF95  12ED95       mount:	LCALL	setbuf
+EF98  E4           	CLR	A
+EF99  907F40       	MOV	DPTR,#LBA
+EF9C  F0           	MOVX	@DPTR,A
+EF9D  A3           	INC	DPTR
+EF9E  F0           	MOVX	@DPTR,A
+EF9F  A3           	INC	DPTR
+EFA0  F0           	MOVX	@DPTR,A
+EFA1  A3           	INC	DPTR
+EFA2  F0           	MOVX	@DPTR,A
+EFA3  907F84       	MOV	DPTR,#PART
+EFA6  F0           	MOVX	@DPTR,A
+EFA7  A3           	INC	DPTR
+EFA8  F0           	MOVX	@DPTR,A
+EFA9  A3           	INC	DPTR
+EFAA  F0           	MOVX	@DPTR,A
+EFAB  A3           	INC	DPTR
+EFAC  F0           	MOVX	@DPTR,A
+EFAD  12EED1       	LCALL	rdsec
+EFB0  EF           	MOV	A,R7
+EFB1  6003         	JZ	mn1
+EFB3  7F01         	MOV	R7,#1
+EFB5  22           	RET
+EFB6  907D0B       mn1:	MOV	DPTR,#BUF+0BH
+EFB9  E0           	MOVX	A,@DPTR
+EFBA  7007         	JNZ	mn2
+EFBC  A3           	INC	DPTR
+EFBD  E0           	MOVX	A,@DPTR
+EFBE  B40202       	CJNE	A,#2,mn2
+EFC1  802C         	SJMP	mn3
+EFC3  907EC2       mn2:	MOV	DPTR,#BUF+1C2H		; tipo da 1a particao
+EFC6  E0           	MOVX	A,@DPTR
+EFC7  7003         	JNZ	mn2a
+EFC9  02F032       	LJMP	mnbad
+EFCC  907EC6       mn2a:	MOV	DPTR,#BUF+1C6H
+EFCF  12ED03       	LCALL	ldle32
+EFD2  907F84       	MOV	DPTR,#PART
+EFD5  12ECF7       	LCALL	st32
+EFD8  12ED8F       	LCALL	setlba
+EFDB  12EED1       	LCALL	rdsec
+EFDE  EF           	MOV	A,R7
+EFDF  6003         	JZ	mn2b
+EFE1  7F01         	MOV	R7,#1
+EFE3  22           	RET
+EFE4  907D0B       mn2b:	MOV	DPTR,#BUF+0BH
+EFE7  E0           	MOVX	A,@DPTR
+EFE8  7048         	JNZ	mnbad
+EFEA  A3           	INC	DPTR
+EFEB  E0           	MOVX	A,@DPTR
+EFEC  B40243       	CJNE	A,#2,mnbad
+EFEF  907D0D       mn3:	MOV	DPTR,#BUF+0DH		; setores por cluster
+EFF2  E0           	MOVX	A,@DPTR
+EFF3  603D         	JZ	mnbad
+EFF5  907F47       	MOV	DPTR,#SPC
+EFF8  F0           	MOVX	@DPTR,A
+EFF9  907D10       	MOV	DPTR,#BUF+10H
+EFFC  E0           	MOVX	A,@DPTR
+EFFD  6033         	JZ	mnbad
+EFFF  907F48       	MOV	DPTR,#NFATS
+F002  F0           	MOVX	@DPTR,A
+F003  907D0E       	MOV	DPTR,#BUF+0EH		; FATLBA = PART + reservados
+F006  12ED0F       	LCALL	ldle16
+F009  907F84       	MOV	DPTR,#PART
+F00C  12ED19       	LCALL	add32m
+F00F  907F4C       	MOV	DPTR,#FATLBA
+F012  12ECF7       	LCALL	st32
+F015  907D16       	MOV	DPTR,#BUF+16H		; FATSZ16
+F018  12ED0F       	LCALL	ldle16
+F01B  12ED8A       	LCALL	isz32
+F01E  604C         	JZ	mn32
+F020  907F50       	MOV	DPTR,#FATSZ
+F023  12ECF7       	LCALL	st32
+F026  907D39       	MOV	DPTR,#BUF+39H		; "FAT12 "?
+F029  E0           	MOVX	A,@DPTR
+F02A  B43108       	CJNE	A,#'1',mn16
+F02D  A3           	INC	DPTR
+F02E  E0           	MOVX	A,@DPTR
+F02F  B43203       	CJNE	A,#'2',mn16
+F032  7F02         mnbad:	MOV	R7,#2
+F034  22           	RET
+F035  7410         mn16:	MOV	A,#16
+F037  907F46       	MOV	DPTR,#FTYPE
+F03A  F0           	MOVX	@DPTR,A
+F03B  907D11       	MOV	DPTR,#BUF+11H		; entradas na raiz /16
+F03E  12ED0F       	LCALL	ldle16
+F041  7A04         	MOV	R2,#4
+F043  C3           mn16a:	CLR	C
+F044  EE           	MOV	A,R6
+F045  13           	RRC	A
+F046  FE           	MOV	R6,A
+F047  EF           	MOV	A,R7
+F048  13           	RRC	A
+F049  FF           	MOV	R7,A
+F04A  DAF7         	DJNZ	R2,mn16a
+F04C  907F6C       	MOV	DPTR,#RSECS
+F04F  12ECF7       	LCALL	st32
+F052  12F09F       	LCALL	fatsum			; R4..R7 = FATLBA + nfats*fatsz
+F055  907F54       	MOV	DPTR,#ROOTLBA
+F058  12ECF7       	LCALL	st32
+F05B  907F6C       	MOV	DPTR,#RSECS
+F05E  12ED19       	LCALL	add32m
+F061  907F58       	MOV	DPTR,#DATALBA
+F064  12ECF7       	LCALL	st32
+F067  12F329       	LCALL	calcmax
+F06A  802A         	SJMP	mnok
+F06C  907D24       mn32:	MOV	DPTR,#BUF+24H
+F06F  12ED03       	LCALL	ldle32
+F072  907F50       	MOV	DPTR,#FATSZ
+F075  12ECF7       	LCALL	st32
+F078  7420         	MOV	A,#32
+F07A  907F46       	MOV	DPTR,#FTYPE
+F07D  F0           	MOVX	@DPTR,A
+F07E  907D2C       	MOV	DPTR,#BUF+2CH
+F081  12ED03       	LCALL	ldle32
+F084  907F5C       	MOV	DPTR,#ROOTCL
+F087  12ECF7       	LCALL	st32
+F08A  12F09F       	LCALL	fatsum
+F08D  907F58       	MOV	DPTR,#DATALBA
+F090  12ECF7       	LCALL	st32
+F093  12F329       	LCALL	calcmax
+F096  7401         mnok:	MOV	A,#1
+F098  907F4B       	MOV	DPTR,#MNTOK
+F09B  F0           	MOVX	@DPTR,A
+F09C  7F00         	MOV	R7,#0
+F09E  22           	RET
+                   ; R4..R7 = FATLBA + NFATS*FATSZ
+F09F  907F4C       fatsum:	MOV	DPTR,#FATLBA
+F0A2  12ECEB       	LCALL	ld32
+F0A5  907F48       	MOV	DPTR,#NFATS
+F0A8  E0           	MOVX	A,@DPTR
+F0A9  FA           	MOV	R2,A
+F0AA  907F50       fs1:	MOV	DPTR,#FATSZ
+F0AD  12ED19       	LCALL	add32m
+F0B0  DAF8         	DJNZ	R2,fs1
+F0B2  22           	RET
+                   
+                   ; CURCL -> R4..R7 = DATALBA + (CURCL-2)*SPC
+F0B3  907F60       cl2lba:	MOV	DPTR,#CURCL
+F0B6  12ECEB       	LCALL	ld32
+F0B9  12ED6A       	LCALL	dec32
+F0BC  12ED6A       	LCALL	dec32
+F0BF  907F47       	MOV	DPTR,#SPC
+F0C2  E0           	MOVX	A,@DPTR
+F0C3  FA           	MOV	R2,A
+F0C4  BA0102       cl1:	CJNE	R2,#1,cl2
+F0C7  8009         	SJMP	cl3
+F0C9  12ED7C       cl2:	LCALL	shl32
+F0CC  EA           	MOV	A,R2
+F0CD  C3           	CLR	C
+F0CE  13           	RRC	A
+F0CF  FA           	MOV	R2,A
+F0D0  80F2         	SJMP	cl1
+F0D2  907F58       cl3:	MOV	DPTR,#DATALBA
+F0D5  02ED19       	LJMP	add32m
+                   
+                   ; SFCL -> FOFF/FOFH (deslocamento no setor) e R4..R7 = LBA do setor na FAT1
+                   SFCL	EQU	7FA7H
+                   FOFH	EQU	7FA3H
+F0D8  907FA7       fatloc:	MOV	DPTR,#SFCL
+F0DB  12ECEB       	LCALL	ld32
+F0DE  907F46       	MOV	DPTR,#FTYPE
+F0E1  E0           	MOVX	A,@DPTR
+F0E2  B42024       	CJNE	A,#32,fx16
+F0E5  EF           	MOV	A,R7			; deslocamento = (n & 7F)*4 (9 bits)
+F0E6  547F         	ANL	A,#7FH
+F0E8  23           	RL	A
+F0E9  23           	RL	A
+F0EA  F5F0         	MOV	B,A
+F0EC  54FC         	ANL	A,#0FCH
+F0EE  907F83       	MOV	DPTR,#FOFF
+F0F1  F0           	MOVX	@DPTR,A
+F0F2  E5F0         	MOV	A,B
+F0F4  5403         	ANL	A,#3
+F0F6  907FA3       	MOV	DPTR,#FOFH
+F0F9  F0           	MOVX	@DPTR,A
+F0FA  EF           	MOV	A,R7			; setor = n >> 7
+F0FB  33           	RLC	A
+F0FC  EE           	MOV	A,R6
+F0FD  33           	RLC	A
+F0FE  FF           	MOV	R7,A
+F0FF  ED           	MOV	A,R5
+F100  33           	RLC	A
+F101  FE           	MOV	R6,A
+F102  EC           	MOV	A,R4
+F103  33           	RLC	A
+F104  FD           	MOV	R5,A
+F105  7C00         	MOV	R4,#0
+F107  8015         	SJMP	fx2
+F109  EF           fx16:	MOV	A,R7			; deslocamento = (n & FF)*2
+F10A  C3           	CLR	C
+F10B  33           	RLC	A
+F10C  907F83       	MOV	DPTR,#FOFF
+F10F  F0           	MOVX	@DPTR,A
+F110  E4           	CLR	A
+F111  33           	RLC	A
+F112  907FA3       	MOV	DPTR,#FOFH
+F115  F0           	MOVX	@DPTR,A
+F116  EE           	MOV	A,R6
+F117  FF           	MOV	R7,A
+F118  7E00         	MOV	R6,#0
+F11A  7D00         	MOV	R5,#0
+F11C  7C00         	MOV	R4,#0
+F11E  907F4C       fx2:	MOV	DPTR,#FATLBA
+F121  02ED19       	LJMP	add32m
+                   
+                   ; CURCL := proximo cluster da cadeia. R7=0 ok, 1 fim/invalido, 2 erro SD
+F124  907F60       fatnext: MOV	DPTR,#CURCL
+F127  12ECEB       	LCALL	ld32
+F12A  907FA7       	MOV	DPTR,#SFCL
+F12D  12ECF7       	LCALL	st32
+F130  12F0D8       	LCALL	fatloc
+F133  12ED8F       	LCALL	setlba
+F136  12ED95       	LCALL	setbuf
+F139  12EED1       	LCALL	rdsec
+F13C  EF           	MOV	A,R7
+F13D  6003         	JZ	fn3
+F13F  7F02         	MOV	R7,#2
+F141  22           	RET
+F142  907FA3       fn3:	MOV	DPTR,#FOFH
+F145  E0           	MOVX	A,@DPTR
+F146  247D         	ADD	A,#HIGH BUF
+F148  FA           	MOV	R2,A
+F149  907F83       	MOV	DPTR,#FOFF
+F14C  E0           	MOVX	A,@DPTR
+F14D  F582         	MOV	DPL,A
+F14F  8A83         	MOV	DPH,R2
+F151  AA83         	MOV	R2,DPH
+F153  AB82         	MOV	R3,DPL
+F155  907F46       	MOV	DPTR,#FTYPE
+F158  E0           	MOVX	A,@DPTR
+F159  8A83         	MOV	DPH,R2
+F15B  8B82         	MOV	DPL,R3
+F15D  B42009       	CJNE	A,#32,fn4
+F160  12ED03       	LCALL	ldle32
+F163  EC           	MOV	A,R4
+F164  540F         	ANL	A,#0FH
+F166  FC           	MOV	R4,A
+F167  8003         	SJMP	fn5
+F169  12ED0F       fn4:	LCALL	ldle16
+F16C  12F17D       fn5:	LCALL	iseoc
+F16F  4009         	JC	fnend
+F171  907F60       	MOV	DPTR,#CURCL
+F174  12ECF7       	LCALL	st32
+F177  7F00         	MOV	R7,#0
+F179  22           	RET
+F17A  7F01         fnend:	MOV	R7,#1
+F17C  22           	RET
+                   ; C=1 se R4..R7 for fim de cadeia ou invalido (<2)
+F17D  EE           iseoc:	MOV	A,R6
+F17E  B4FF06       	CJNE	A,#0FFH,ie1
+F181  EF           	MOV	A,R7
+F182  B4F800       	CJNE	A,#0F8H,ie0
+F185  500D         ie0:	JNC	ie9
+F187  EC           ie1:	MOV	A,R4
+F188  4D           	ORL	A,R5
+F189  4E           	ORL	A,R6
+F18A  7006         	JNZ	ie8
+F18C  EF           	MOV	A,R7
+F18D  B40200       	CJNE	A,#2,ie2
+F190  4002         ie2:	JC	ie9
+F192  C3           ie8:	CLR	C
+F193  22           	RET
+F194  D3           ie9:	SETB	C
+F195  22           	RET
+                   
+                   ; DPTR := endereco da entrada DIRIDX em BUF
+F196  907F49       direntp: MOV	DPTR,#DIRIDX
+F199  E0           	MOVX	A,@DPTR
+F19A  F8           	MOV	R0,A
+F19B  5407         	ANL	A,#7
+F19D  C4           	SWAP	A
+F19E  23           	RL	A
+F19F  F5F0         	MOV	B,A
+F1A1  E8           	MOV	A,R0
+F1A2  03           	RR	A
+F1A3  03           	RR	A
+F1A4  03           	RR	A
+F1A5  5401         	ANL	A,#1
+F1A7  247D         	ADD	A,#HIGH BUF
+F1A9  F583         	MOV	DPH,A
+F1AB  85F082       	MOV	DPL,B
+F1AE  22           	RET
+                   
+                   ; inicia varredura da raiz, setor 0 em BUF. R7=0 ok
+F1AF  E4           dirfirst: CLR	A
+F1B0  907F49       	MOV	DPTR,#DIRIDX
+F1B3  F0           	MOVX	@DPTR,A
+F1B4  907F4A       	MOV	DPTR,#CURSC
+F1B7  F0           	MOVX	@DPTR,A
+F1B8  907F46       	MOV	DPTR,#FTYPE
+F1BB  E0           	MOVX	A,@DPTR
+F1BC  B42011       	CJNE	A,#32,df16
+F1BF  907F5C       	MOV	DPTR,#ROOTCL
+F1C2  12ECEB       	LCALL	ld32
+F1C5  907F60       	MOV	DPTR,#CURCL
+F1C8  12ECF7       	LCALL	st32
+F1CB  12F0B3       	LCALL	cl2lba
+F1CE  8012         	SJMP	dfrd0
+F1D0  907F6C       df16:	MOV	DPTR,#RSECS
+F1D3  12ECEB       	LCALL	ld32
+F1D6  907F68       	MOV	DPTR,#DLEFT
+F1D9  12ECF7       	LCALL	st32
+F1DC  907F54       	MOV	DPTR,#ROOTLBA
+F1DF  12ECEB       	LCALL	ld32
+F1E2  907F64       dfrd0:	MOV	DPTR,#CURLBA
+F1E5  12ECF7       	LCALL	st32
+F1E8  907F64       dfrd:	MOV	DPTR,#CURLBA
+F1EB  12ECEB       	LCALL	ld32
+F1EE  12ED8F       	LCALL	setlba
+F1F1  12ED95       	LCALL	setbuf
+F1F4  12EED1       	LCALL	rdsec
+F1F7  EF           	MOV	A,R7
+F1F8  6002         	JZ	dfz
+F1FA  7F02         	MOV	R7,#2
+F1FC  22           dfz:	RET
+                   ; proxima entrada. R7=0 ok, 1 fim, 2 erro
+F1FD  907F49       dirnext: MOV	DPTR,#DIRIDX
+F200  E0           	MOVX	A,@DPTR
+F201  04           	INC	A
+F202  F0           	MOVX	@DPTR,A
+F203  B41002       	CJNE	A,#16,dn1
+F206  8003         	SJMP	dn2
+F208  7F00         dn1:	MOV	R7,#0
+F20A  22           	RET
+F20B  E4           dn2:	CLR	A
+F20C  F0           	MOVX	@DPTR,A
+F20D  907F46       	MOV	DPTR,#FTYPE
+F210  E0           	MOVX	A,@DPTR
+F211  B42026       	CJNE	A,#32,dn16
+F214  907F4A       	MOV	DPTR,#CURSC
+F217  E0           	MOVX	A,@DPTR
+F218  04           	INC	A
+F219  F0           	MOVX	@DPTR,A
+F21A  FA           	MOV	R2,A
+F21B  907F47       	MOV	DPTR,#SPC
+F21E  E0           	MOVX	A,@DPTR
+F21F  6A           	XRL	A,R2
+F220  702F         	JNZ	dninc
+F222  E4           	CLR	A
+F223  907F4A       	MOV	DPTR,#CURSC
+F226  F0           	MOVX	@DPTR,A
+F227  12F124       	LCALL	fatnext
+F22A  EF           	MOV	A,R7
+F22B  6001         	JZ	dn3
+F22D  22           	RET			; 1 fim, 2 erro
+F22E  12F0B3       dn3:	LCALL	cl2lba
+F231  907F64       	MOV	DPTR,#CURLBA
+F234  12ECF7       	LCALL	st32
+F237  02F1E8       	LJMP	dfrd
+F23A  907F68       dn16:	MOV	DPTR,#DLEFT
+F23D  12ECEB       	LCALL	ld32
+F240  12ED6A       	LCALL	dec32
+F243  907F68       	MOV	DPTR,#DLEFT
+F246  12ECF7       	LCALL	st32
+F249  12ED8A       	LCALL	isz32
+F24C  7003         	JNZ	dninc
+F24E  7F01         	MOV	R7,#1
+F250  22           	RET
+F251  907F64       dninc:	MOV	DPTR,#CURLBA
+F254  12ECEB       	LCALL	ld32
+F257  12ED5C       	LCALL	inc32
+F25A  907F64       	MOV	DPTR,#CURLBA
+F25D  12ECF7       	LCALL	st32
+F260  02F1E8       	LJMP	dfrd
+                   
+                   ; Entrada atual: A=0 fim da raiz; A=1 ignorar; A=2 valida
+F263  12F196       entkind: LCALL	direntp
+F266  E0           	MOVX	A,@DPTR
+F267  7001         	JNZ	ek1
+F269  22           	RET			; A=0 fim
+F26A  B4E503       ek1:	CJNE	A,#0E5H,ek2
+F26D  7401         	MOV	A,#1
+F26F  22           	RET
+F270  E582         ek2:	MOV	A,DPL
+F272  240B         	ADD	A,#11
+F274  F582         	MOV	DPL,A
+F276  E0           	MOVX	A,@DPTR
+F277  540F         	ANL	A,#0FH
+F279  B40F03       	CJNE	A,#0FH,ek3
+F27C  7401         	MOV	A,#1
+F27E  22           	RET
+F27F  E0           ek3:	MOVX	A,@DPTR
+F280  30E303       	JNB	ACC.3,ek4
+F283  7401         	MOV	A,#1
+F285  22           	RET
+F286  7402         ek4:	MOV	A,#2
+F288  22           	RET
+                   
+                   ; procura NAME na raiz. R7=0 achou (FCLUS,FSIZE,DIRSEC,DIRFI), 1 nao achou, 2 erro SD
+F289  12F1AF       dirfind: LCALL	dirfirst
+F28C  EF           	MOV	A,R7
+F28D  6001         	JZ	df_l
+F28F  22           	RET
+F290  12F263       df_l:	LCALL	entkind
+F293  6017         	JZ	df_nf
+F295  B4020B       	CJNE	A,#2,df_nx
+F298  12F2B2       	LCALL	cmpname
+F29B  7006         	JNZ	df_nx
+F29D  12F2D3       	LCALL	getent
+F2A0  7F00         	MOV	R7,#0
+F2A2  22           	RET
+F2A3  12F1FD       df_nx:	LCALL	dirnext
+F2A6  EF           	MOV	A,R7
+F2A7  60E7         	JZ	df_l
+F2A9  B40103       	CJNE	A,#1,df_er
+F2AC  7F01         df_nf:	MOV	R7,#1
+F2AE  22           	RET
+F2AF  7F02         df_er:	MOV	R7,#2
+F2B1  22           	RET
+                   ; A=0 se a entrada atual tem o nome NAME
+F2B2  7900         cmpname: MOV	R1,#0
+F2B4  907F78       cn1:	MOV	DPTR,#NAME
+F2B7  E9           	MOV	A,R1
+F2B8  2582         	ADD	A,DPL
+F2BA  F582         	MOV	DPL,A
+F2BC  E0           	MOVX	A,@DPTR
+F2BD  FB           	MOV	R3,A
+F2BE  12F196       	LCALL	direntp
+F2C1  E9           	MOV	A,R1
+F2C2  2582         	ADD	A,DPL
+F2C4  F582         	MOV	DPL,A
+F2C6  E0           	MOVX	A,@DPTR
+F2C7  B50306       	CJNE	A,03H,cn9
+F2CA  09           	INC	R1
+F2CB  B90BE6       	CJNE	R1,#11,cn1
+F2CE  E4           	CLR	A
+F2CF  22           	RET
+F2D0  7401         cn9:	MOV	A,#1
+F2D2  22           	RET
+                   ; copia dados da entrada atual
+F2D3  12F196       getent:	LCALL	direntp
+F2D6  E582         	MOV	A,DPL
+F2D8  2414         	ADD	A,#20
+F2DA  F582         	MOV	DPL,A
+F2DC  E0           	MOVX	A,@DPTR
+F2DD  FD           	MOV	R5,A
+F2DE  A3           	INC	DPTR
+F2DF  E0           	MOVX	A,@DPTR
+F2E0  FC           	MOV	R4,A
+F2E1  907F46       	MOV	DPTR,#FTYPE
+F2E4  E0           	MOVX	A,@DPTR
+F2E5  B42002       	CJNE	A,#32,ge1
+F2E8  8004         	SJMP	ge1b
+F2EA  7C00         ge1:	MOV	R4,#0
+F2EC  7D00         	MOV	R5,#0
+F2EE  12F196       ge1b:	LCALL	direntp
+F2F1  E582         	MOV	A,DPL
+F2F3  241A         	ADD	A,#26
+F2F5  F582         	MOV	DPL,A
+F2F7  E0           	MOVX	A,@DPTR
+F2F8  FF           	MOV	R7,A
+F2F9  A3           	INC	DPTR
+F2FA  E0           	MOVX	A,@DPTR
+F2FB  FE           	MOV	R6,A
+F2FC  907F70       	MOV	DPTR,#FCLUS
+F2FF  12ECF7       	LCALL	st32
+F302  12F196       	LCALL	direntp
+F305  E582         	MOV	A,DPL
+F307  241C         	ADD	A,#28
+F309  F582         	MOV	DPL,A
+F30B  12ED03       	LCALL	ldle32
+F30E  907F74       	MOV	DPTR,#FSIZE
+F311  12ECF7       	LCALL	st32
+F314  907F64       	MOV	DPTR,#CURLBA
+F317  12ECEB       	LCALL	ld32
+F31A  907F8C       	MOV	DPTR,#DIRSEC
+F31D  12ECF7       	LCALL	st32
+F320  907F49       	MOV	DPTR,#DIRIDX
+F323  E0           	MOVX	A,@DPTR
+F324  907F90       	MOV	DPTR,#DIRFI
+F327  F0           	MOVX	@DPTR,A
+F328  22           	RET
+                   
+                   MAXCL	EQU	7FAFH
+                   ; MAXCL = (setores_totais - (DATALBA-PART)) / SPC + 2  (BPB ainda em BUF)
+F329  907D13       calcmax:	MOV	DPTR,#BUF+13H
+F32C  12ED0F       	LCALL	ldle16
+F32F  12ED8A       	LCALL	isz32
+F332  7006         	JNZ	mc1
+F334  907D20       	MOV	DPTR,#BUF+20H
+F337  12ED03       	LCALL	ldle32
+F33A  907F84       mc1:	MOV	DPTR,#PART
+F33D  12ED19       	LCALL	add32m
+F340  907F58       	MOV	DPTR,#DATALBA
+F343  12ED2F       	LCALL	sub32m
+F346  907F47       	MOV	DPTR,#SPC
+F349  E0           	MOVX	A,@DPTR
+F34A  FA           	MOV	R2,A
+F34B  BA0102       mc2:	CJNE	R2,#1,mc3
+F34E  8009         	SJMP	mc4
+F350  12ED4E       mc3:	LCALL	shr32
+F353  EA           	MOV	A,R2
+F354  C3           	CLR	C
+F355  13           	RRC	A
+F356  FA           	MOV	R2,A
+F357  80F2         	SJMP	mc2
+F359  12ED5C       mc4:	LCALL	inc32
+F35C  12ED5C       	LCALL	inc32
+F35F  907FAF       	MOV	DPTR,#MAXCL
+F362  02ECF7       	LJMP	st32
+                   
+                   ; ===================== FILES / LOAD =====================
+F365  740D         pcrlf:	MOV	A,#13
+F367  12F9B0       	LCALL	pc
+F36A  740A         	MOV	A,#10
+F36C  02F9B0       	LJMP	pc
+                   ; R4..R7 / 10 -> R4..R7, resto em R3
+F36F  7A20         div10:	MOV	R2,#32
+F371  7B00         	MOV	R3,#0
+F373  C3           dv1:	CLR	C
+F374  EF           	MOV	A,R7
+F375  33           	RLC	A
+F376  FF           	MOV	R7,A
+F377  EE           	MOV	A,R6
+F378  33           	RLC	A
+F379  FE           	MOV	R6,A
+F37A  ED           	MOV	A,R5
+F37B  33           	RLC	A
+F37C  FD           	MOV	R5,A
+F37D  EC           	MOV	A,R4
+F37E  33           	RLC	A
+F37F  FC           	MOV	R4,A
+F380  EB           	MOV	A,R3
+F381  33           	RLC	A
+F382  FB           	MOV	R3,A
+F383  C3           	CLR	C
+F384  940A         	SUBB	A,#10
+F386  4002         	JC	dv2
+F388  FB           	MOV	R3,A
+F389  0F           	INC	R7
+F38A  DAE7         dv2:	DJNZ	R2,dv1
+F38C  22           	RET
+F38D  7800         pdec32:	MOV	R0,#0
+F38F  12F36F       pd1:	LCALL	div10
+F392  EB           	MOV	A,R3
+F393  2430         	ADD	A,#'0'
+F395  C0E0         	PUSH	ACC
+F397  08           	INC	R0
+F398  12ED8A       	LCALL	isz32
+F39B  70F2         	JNZ	pd1
+F39D  D0E0         pd2:	POP	ACC
+F39F  12F9B0       	LCALL	pc
+F3A2  D8F9         	DJNZ	R0,pd2
+F3A4  22           	RET
+                   ; imprime o nome 8.3 da entrada atual; R2 = colunas
+F3A5  7900         pname:	MOV	R1,#0
+F3A7  7A00         	MOV	R2,#0
+F3A9  12F196       pn1:	LCALL	direntp
+F3AC  E9           	MOV	A,R1
+F3AD  2582         	ADD	A,DPL
+F3AF  F582         	MOV	DPL,A
+F3B1  E0           	MOVX	A,@DPTR
+F3B2  B42002       	CJNE	A,#' ',pn2
+F3B5  8008         	SJMP	pn3
+F3B7  12F9B0       pn2:	LCALL	pc
+F3BA  0A           	INC	R2
+F3BB  09           	INC	R1
+F3BC  B908EA       	CJNE	R1,#8,pn1
+F3BF  12F196       pn3:	LCALL	direntp
+F3C2  E582         	MOV	A,DPL
+F3C4  2408         	ADD	A,#8
+F3C6  F582         	MOV	DPL,A
+F3C8  E0           	MOVX	A,@DPTR
+F3C9  B42001       	CJNE	A,#' ',pn4
+F3CC  22           	RET
+F3CD  742E         pn4:	MOV	A,#'.'
+F3CF  12F9B0       	LCALL	pc
+F3D2  0A           	INC	R2
+F3D3  7908         	MOV	R1,#8
+F3D5  12F196       pn5:	LCALL	direntp
+F3D8  E9           	MOV	A,R1
+F3D9  2582         	ADD	A,DPL
+F3DB  F582         	MOV	DPL,A
+F3DD  E0           	MOVX	A,@DPTR
+F3DE  B42001       	CJNE	A,#' ',pn6
+F3E1  22           	RET
+F3E2  12F9B0       pn6:	LCALL	pc
+F3E5  0A           	INC	R2
+F3E6  09           	INC	R1
+F3E7  B90BEB       	CJNE	R1,#11,pn5
+F3EA  22           	RET
+                   
+                   ; lista a raiz. R7=0 ok, 2 erro SD
+F3EB  12F1AF       files:	LCALL	dirfirst
+F3EE  EF           	MOV	A,R7
+F3EF  6001         	JZ	fl1
+F3F1  22           	RET
+F3F2  12F263       fl1:	LCALL	entkind
+F3F5  7003         	JNZ	fl2
+F3F7  7F00         	MOV	R7,#0
+F3F9  22           	RET
+F3FA  B40246       fl2:	CJNE	A,#2,flnx
+F3FD  12F3A5       	LCALL	pname
+F400  7420         fl3:	MOV	A,#' '
+F402  12F9B0       	LCALL	pc
+F405  0A           	INC	R2
+F406  BA0EF7       	CJNE	R2,#14,fl3
+F409  12F196       	LCALL	direntp
+F40C  E582         	MOV	A,DPL
+F40E  240B         	ADD	A,#11
+F410  F582         	MOV	DPL,A
+F412  E0           	MOVX	A,@DPTR
+F413  30E41B       	JNB	ACC.4,fl4
+F416  743C         	MOV	A,#'<'
+F418  12F9B0       	LCALL	pc
+F41B  7444         	MOV	A,#'D'
+F41D  12F9B0       	LCALL	pc
+F420  7449         	MOV	A,#'I'
+F422  12F9B0       	LCALL	pc
+F425  7452         	MOV	A,#'R'
+F427  12F9B0       	LCALL	pc
+F42A  743E         	MOV	A,#'>'
+F42C  12F9B0       	LCALL	pc
+F42F  800F         	SJMP	fl5
+F431  12F196       fl4:	LCALL	direntp
+F434  E582         	MOV	A,DPL
+F436  241C         	ADD	A,#28
+F438  F582         	MOV	DPL,A
+F43A  12ED03       	LCALL	ldle32
+F43D  12F38D       	LCALL	pdec32
+F440  12F365       fl5:	LCALL	pcrlf
+F443  12F1FD       flnx:	LCALL	dirnext
+F446  EF           	MOV	A,R7
+F447  60A9         	JZ	fl1
+F449  B40103       	CJNE	A,#1,fle
+F44C  7F00         	MOV	R7,#0
+F44E  22           	RET
+F44F  7F02         fle:	MOV	R7,#2
+F451  22           	RET
+                   
+                   LDEST	EQU	7FA5H
+F452  907FA5       setdest: MOV	DPTR,#LDEST
+F455  7402         	MOV	A,#2
+F457  F0           	MOVX	@DPTR,A
+F458  A3           	INC	DPTR
+F459  E4           	CLR	A
+F45A  F0           	MOVX	@DPTR,A
+F45B  22           	RET
+                   
+                   ; carrega o arquivo NAME para 0200h. R7: 0 ok, 1 nao achou, 2 erro SD, 3 grande, 4 invalido
+F45C  12F289       loadfile: LCALL	dirfind
+F45F  EF           	MOV	A,R7
+F460  6004         	JZ	lf1
+F462  22           	RET
+F463  7F03         lfbig:	MOV	R7,#3
+F465  22           	RET
+F466  907F74       lf1:	MOV	DPTR,#FSIZE
+F469  12ECEB       	LCALL	ld32
+F46C  12ED8A       	LCALL	isz32
+F46F  7003         	JNZ	lf2
+F471  7F04         	MOV	R7,#4
+F473  22           	RET
+F474  EC           lf2:	MOV	A,R4
+F475  4D           	ORL	A,R5
+F476  70EB         	JNZ	lfbig
+F478  EE           	MOV	A,R6
+F479  B47905       	CJNE	A,#79H,lf3
+F47C  EF           	MOV	A,R7
+F47D  70E4         	JNZ	lfbig
+F47F  8002         	SJMP	lfok
+F481  50E0         lf3:	JNC	lfbig
+F483  907F9B       lfok:	MOV	DPTR,#T1
+F486  12ECF7       	LCALL	st32
+F489  907F70       	MOV	DPTR,#FCLUS
+F48C  12ECEB       	LCALL	ld32
+F48F  907F60       	MOV	DPTR,#CURCL
+F492  12ECF7       	LCALL	st32
+F495  12F452       	LCALL	setdest
+F498  12F0B3       lfcl:	LCALL	cl2lba
+F49B  907F64       	MOV	DPTR,#CURLBA
+F49E  12ECF7       	LCALL	st32
+F4A1  E4           	CLR	A
+F4A2  907F4A       	MOV	DPTR,#CURSC
+F4A5  F0           	MOVX	@DPTR,A
+F4A6  907FA5       lfsec:	MOV	DPTR,#LDEST
+F4A9  E0           	MOVX	A,@DPTR
+F4AA  F8           	MOV	R0,A
+F4AB  A3           	INC	DPTR
+F4AC  E0           	MOVX	A,@DPTR
+F4AD  907F92       	MOV	DPTR,#DEST+1
+F4B0  F0           	MOVX	@DPTR,A
+F4B1  907F91       	MOV	DPTR,#DEST
+F4B4  E8           	MOV	A,R0
+F4B5  F0           	MOVX	@DPTR,A
+F4B6  907F64       	MOV	DPTR,#CURLBA
+F4B9  12ECEB       	LCALL	ld32
+F4BC  12ED8F       	LCALL	setlba
+F4BF  12EED1       	LCALL	rdsec
+F4C2  EF           	MOV	A,R7
+F4C3  704F         	JNZ	lferr
+F4C5  907FA5       	MOV	DPTR,#LDEST
+F4C8  E0           	MOVX	A,@DPTR
+F4C9  2402         	ADD	A,#2
+F4CB  F0           	MOVX	@DPTR,A
+F4CC  907F9B       	MOV	DPTR,#T1
+F4CF  12ECEB       	LCALL	ld32
+F4D2  C3           	CLR	C
+F4D3  EE           	MOV	A,R6
+F4D4  9402         	SUBB	A,#2
+F4D6  FE           	MOV	R6,A
+F4D7  ED           	MOV	A,R5
+F4D8  9400         	SUBB	A,#0
+F4DA  FD           	MOV	R5,A
+F4DB  EC           	MOV	A,R4
+F4DC  9400         	SUBB	A,#0
+F4DE  FC           	MOV	R4,A
+F4DF  4040         	JC	lfdone
+F4E1  12ED8A       	LCALL	isz32
+F4E4  603B         	JZ	lfdone
+F4E6  907F9B       	MOV	DPTR,#T1
+F4E9  12ECF7       	LCALL	st32
+F4EC  907F64       	MOV	DPTR,#CURLBA
+F4EF  12ECEB       	LCALL	ld32
+F4F2  12ED5C       	LCALL	inc32
+F4F5  907F64       	MOV	DPTR,#CURLBA
+F4F8  12ECF7       	LCALL	st32
+F4FB  907F4A       	MOV	DPTR,#CURSC
+F4FE  E0           	MOVX	A,@DPTR
+F4FF  04           	INC	A
+F500  F0           	MOVX	@DPTR,A
+F501  FA           	MOV	R2,A
+F502  907F47       	MOV	DPTR,#SPC
+F505  E0           	MOVX	A,@DPTR
+F506  6A           	XRL	A,R2
+F507  709D         	JNZ	lfsec
+F509  12F124       	LCALL	fatnext
+F50C  EF           	MOV	A,R7
+F50D  6089         	JZ	lfcl
+F50F  B40102       	CJNE	A,#1,lferr
+F512  8027         	SJMP	lfbad
+F514  12F51A       lferr:	LCALL	lfwipe
+F517  7F02         	MOV	R7,#2
+F519  22           	RET
+F51A  900200       lfwipe:	MOV	DPTR,#0200H
+F51D  7401         	MOV	A,#1
+F51F  F0           	MOVX	@DPTR,A
+F520  22           	RET
+F521  12F6DC       lfdone:	LCALL	proglen
+F524  EF           	MOV	A,R7
+F525  7014         	JNZ	lfbad
+F527  907FCD       	MOV	DPTR,#PLEN
+F52A  12ECEB       	LCALL	ld32
+F52D  907F74       	MOV	DPTR,#FSIZE
+F530  12ED2F       	LCALL	sub32m
+F533  12ED8A       	LCALL	isz32
+F536  7003         	JNZ	lfbad
+F538  7F00         	MOV	R7,#0
+F53A  22           	RET
+F53B  12F51A       lfbad:	LCALL	lfwipe
+F53E  7F04         	MOV	R7,#4
+F540  22           	RET
+                   
+                   ; ===================== ESCRITA: SAVE / KILL =====================
+                   SFVAL	EQU	7FABH
+                   OLDCL	EQU	7FB3H
+                   NEWCL	EQU	7FB7H
+                   PREV	EQU	7FBBH
+                   HINT	EQU	7FBFH
+                   OFS	EQU	7FC3H
+                   CC	EQU	7FC5H
+                   FRES	EQU	7FC9H
+                   FCNT	EQU	7FCAH
+                   REMS	EQU	7FCBH
+                   PLEN	EQU	7FCDH
+                   SRCP	EQU	7FD1H
+                   OVER	EQU	7FD3H
+                   ; DPTR := BUF + FOFH:FOFF
+F541  907FA3       fatptr:	MOV	DPTR,#FOFH
+F544  E0           	MOVX	A,@DPTR
+F545  247D         	ADD	A,#HIGH BUF
+F547  FA           	MOV	R2,A
+F548  907F83       	MOV	DPTR,#FOFF
+F54B  E0           	MOVX	A,@DPTR
+F54C  F582         	MOV	DPL,A
+F54E  8A83         	MOV	DPH,R2
+F550  22           	RET
+                   ; DPTR := BUF + OFS
+F551  907FC3       ofsptr:	MOV	DPTR,#OFS
+F554  E0           	MOVX	A,@DPTR
+F555  247D         	ADD	A,#HIGH BUF
+F557  FA           	MOV	R2,A
+F558  A3           	INC	DPTR
+F559  E0           	MOVX	A,@DPTR
+F55A  F582         	MOV	DPL,A
+F55C  8A83         	MOV	DPH,R2
+F55E  22           	RET
+                   
+                   ; FAT[SFCL] := SFVAL em todas as copias da FAT. R7=0 ok, 2 erro
+F55F  12F0D8       fatset:	LCALL	fatloc
+F562  907F9F       	MOV	DPTR,#T2
+F565  12ECF7       	LCALL	st32
+F568  12ED8F       	LCALL	setlba
+F56B  12ED95       	LCALL	setbuf
+F56E  12EED1       	LCALL	rdsec
+F571  EF           	MOV	A,R7
+F572  6003         	JZ	wsa
+F574  7F02         	MOV	R7,#2
+F576  22           	RET
+F577  907F46       wsa:	MOV	DPTR,#FTYPE
+F57A  E0           	MOVX	A,@DPTR
+F57B  F5F0         	MOV	B,A
+F57D  907FAB       	MOV	DPTR,#SFVAL
+F580  12ECEB       	LCALL	ld32
+F583  12F541       	LCALL	fatptr
+F586  EF           	MOV	A,R7
+F587  F0           	MOVX	@DPTR,A
+F588  A3           	INC	DPTR
+F589  EE           	MOV	A,R6
+F58A  F0           	MOVX	@DPTR,A
+F58B  E5F0         	MOV	A,B
+F58D  B4200D       	CJNE	A,#32,wsb
+F590  A3           	INC	DPTR
+F591  ED           	MOV	A,R5
+F592  F0           	MOVX	@DPTR,A
+F593  A3           	INC	DPTR
+F594  E0           	MOVX	A,@DPTR
+F595  54F0         	ANL	A,#0F0H
+F597  F8           	MOV	R0,A
+F598  EC           	MOV	A,R4
+F599  540F         	ANL	A,#0FH
+F59B  48           	ORL	A,R0
+F59C  F0           	MOVX	@DPTR,A
+F59D  907F48       wsb:	MOV	DPTR,#NFATS
+F5A0  E0           	MOVX	A,@DPTR
+F5A1  907FCA       	MOV	DPTR,#FCNT
+F5A4  F0           	MOVX	@DPTR,A
+F5A5  907F9F       wsc:	MOV	DPTR,#T2
+F5A8  12ECEB       	LCALL	ld32
+F5AB  12ED8F       	LCALL	setlba
+F5AE  12ED95       	LCALL	setbuf
+F5B1  12EF2A       	LCALL	wrsec
+F5B4  EF           	MOV	A,R7
+F5B5  6003         	JZ	wsd
+F5B7  7F02         	MOV	R7,#2
+F5B9  22           	RET
+F5BA  907F9F       wsd:	MOV	DPTR,#T2
+F5BD  12ECEB       	LCALL	ld32
+F5C0  907F50       	MOV	DPTR,#FATSZ
+F5C3  12ED19       	LCALL	add32m
+F5C6  907F9F       	MOV	DPTR,#T2
+F5C9  12ECF7       	LCALL	st32
+F5CC  907FCA       	MOV	DPTR,#FCNT
+F5CF  E0           	MOVX	A,@DPTR
+F5D0  14           	DEC	A
+F5D1  F0           	MOVX	@DPTR,A
+F5D2  70D1         	JNZ	wsc
+F5D4  7F00         	MOV	R7,#0
+F5D6  22           	RET
+                   
+                   ; procura cluster livre a partir de HINT. R7=0 achou (CC), 1 cheio, 2 erro
+F5D7  907FBF       findfree: MOV	DPTR,#HINT
+F5DA  12ECEB       	LCALL	ld32
+F5DD  EC           	MOV	A,R4
+F5DE  4D           	ORL	A,R5
+F5DF  4E           	ORL	A,R6
+F5E0  7008         	JNZ	ff0
+F5E2  EF           	MOV	A,R7
+F5E3  B40200       	CJNE	A,#2,ff00
+F5E6  5002         ff00:	JNC	ff0
+F5E8  7F02         	MOV	R7,#2
+F5EA  907FC5       ff0:	MOV	DPTR,#CC
+F5ED  12ECF7       	LCALL	st32
+F5F0  907FA7       	MOV	DPTR,#SFCL
+F5F3  12ECF7       	LCALL	st32
+F5F6  12F0D8       	LCALL	fatloc
+F5F9  907F9B       	MOV	DPTR,#T1
+F5FC  12ECF7       	LCALL	st32
+F5FF  12ED8F       	LCALL	setlba
+F602  12ED95       	LCALL	setbuf
+F605  12EED1       	LCALL	rdsec
+F608  EF           	MOV	A,R7
+F609  6003         	JZ	ff0a
+F60B  7F02         	MOV	R7,#2
+F60D  22           	RET
+F60E  907FA3       ff0a:	MOV	DPTR,#FOFH
+F611  E0           	MOVX	A,@DPTR
+F612  907FC3       	MOV	DPTR,#OFS
+F615  F0           	MOVX	@DPTR,A
+F616  907F83       	MOV	DPTR,#FOFF
+F619  E0           	MOVX	A,@DPTR
+F61A  907FC4       	MOV	DPTR,#OFS+1
+F61D  F0           	MOVX	@DPTR,A
+F61E  907FC5       ff1:	MOV	DPTR,#CC
+F621  12ECEB       	LCALL	ld32
+F624  907FAF       	MOV	DPTR,#MAXCL
+F627  12ED2F       	LCALL	sub32m
+F62A  4003         	JC	ff1a
+F62C  7F01         	MOV	R7,#1
+F62E  22           	RET
+F62F  907F46       ff1a:	MOV	DPTR,#FTYPE
+F632  E0           	MOVX	A,@DPTR
+F633  F5F0         	MOV	B,A
+F635  12F551       	LCALL	ofsptr
+F638  E0           	MOVX	A,@DPTR
+F639  F8           	MOV	R0,A
+F63A  A3           	INC	DPTR
+F63B  E0           	MOVX	A,@DPTR
+F63C  48           	ORL	A,R0
+F63D  F8           	MOV	R0,A
+F63E  E5F0         	MOV	A,B
+F640  B4200A       	CJNE	A,#32,ff1b
+F643  A3           	INC	DPTR
+F644  E0           	MOVX	A,@DPTR
+F645  48           	ORL	A,R0
+F646  F8           	MOV	R0,A
+F647  A3           	INC	DPTR
+F648  E0           	MOVX	A,@DPTR
+F649  540F         	ANL	A,#0FH
+F64B  48           	ORL	A,R0
+F64C  F8           	MOV	R0,A
+F64D  E8           ff1b:	MOV	A,R0
+F64E  7003         	JNZ	ff2
+F650  7F00         	MOV	R7,#0
+F652  22           	RET
+F653  7402         ff2:	MOV	A,#2
+F655  C5F0         	XCH	A,B
+F657  B42004       	CJNE	A,#32,ff3
+F65A  7404         	MOV	A,#4
+F65C  8002         	SJMP	ff4
+F65E  7402         ff3:	MOV	A,#2
+F660  FB           ff4:	MOV	R3,A
+F661  907FC4       	MOV	DPTR,#OFS+1
+F664  E0           	MOVX	A,@DPTR
+F665  2B           	ADD	A,R3
+F666  F0           	MOVX	@DPTR,A
+F667  907FC3       	MOV	DPTR,#OFS
+F66A  E0           	MOVX	A,@DPTR
+F66B  3400         	ADDC	A,#0
+F66D  F0           	MOVX	@DPTR,A
+F66E  907FC5       	MOV	DPTR,#CC
+F671  12ECEB       	LCALL	ld32
+F674  12ED5C       	LCALL	inc32
+F677  907FC5       	MOV	DPTR,#CC
+F67A  12ECF7       	LCALL	st32
+F67D  907FC3       	MOV	DPTR,#OFS
+F680  E0           	MOVX	A,@DPTR
+F681  B40222       	CJNE	A,#2,ff5
+F684  E4           	CLR	A
+F685  F0           	MOVX	@DPTR,A
+F686  A3           	INC	DPTR
+F687  F0           	MOVX	@DPTR,A
+F688  907F9B       	MOV	DPTR,#T1
+F68B  12ECEB       	LCALL	ld32
+F68E  12ED5C       	LCALL	inc32
+F691  907F9B       	MOV	DPTR,#T1
+F694  12ECF7       	LCALL	st32
+F697  12ED8F       	LCALL	setlba
+F69A  12ED95       	LCALL	setbuf
+F69D  12EED1       	LCALL	rdsec
+F6A0  EF           	MOV	A,R7
+F6A1  6003         	JZ	ff5
+F6A3  7F02         	MOV	R7,#2
+F6A5  22           	RET
+F6A6  02F61E       ff5:	LJMP	ff1
+                   
+                   ; libera a cadeia que comeca em CURCL. R7=0 ok, 2 erro
+F6A9  907F60       freechain: MOV	DPTR,#CURCL
+F6AC  12ECEB       	LCALL	ld32
+F6AF  907FA7       	MOV	DPTR,#SFCL
+F6B2  12ECF7       	LCALL	st32
+F6B5  12F124       	LCALL	fatnext
+F6B8  EF           	MOV	A,R7
+F6B9  907FC9       	MOV	DPTR,#FRES
+F6BC  F0           	MOVX	@DPTR,A
+F6BD  B40201       	CJNE	A,#2,fc1
+F6C0  22           	RET
+F6C1  E4           fc1:	CLR	A
+F6C2  907FAB       	MOV	DPTR,#SFVAL
+F6C5  F0           	MOVX	@DPTR,A
+F6C6  A3           	INC	DPTR
+F6C7  F0           	MOVX	@DPTR,A
+F6C8  A3           	INC	DPTR
+F6C9  F0           	MOVX	@DPTR,A
+F6CA  A3           	INC	DPTR
+F6CB  F0           	MOVX	@DPTR,A
+F6CC  12F55F       	LCALL	fatset
+F6CF  EF           	MOV	A,R7
+F6D0  6001         	JZ	fc2
+F6D2  22           	RET
+F6D3  907FC9       fc2:	MOV	DPTR,#FRES
+F6D6  E0           	MOVX	A,@DPTR
+F6D7  60D0         	JZ	freechain
+F6D9  7F00         	MOV	R7,#0
+F6DB  22           	RET
+                   
+                   ; PLEN = tamanho do programa BASIC em 0200h incluindo o EOF. R7=0 ok, 3 invalido
+F6DC  900200       proglen: MOV	DPTR,#0200H
+F6DF  E0           pl1:	MOVX	A,@DPTR
+F6E0  B40117       	CJNE	A,#1,pl2
+F6E3  E582         	MOV	A,DPL
+F6E5  2401         	ADD	A,#1
+F6E7  FF           	MOV	R7,A
+F6E8  E583         	MOV	A,DPH
+F6EA  34FE         	ADDC	A,#0FEH
+F6EC  FE           	MOV	R6,A
+F6ED  7D00         	MOV	R5,#0
+F6EF  7C00         	MOV	R4,#0
+F6F1  907FCD       	MOV	DPTR,#PLEN
+F6F4  12ECF7       	LCALL	st32
+F6F7  7F00         	MOV	R7,#0
+F6F9  22           	RET
+F6FA  600F         pl2:	JZ	plbad
+F6FC  2582         	ADD	A,DPL
+F6FE  F582         	MOV	DPL,A
+F700  5002         	JNC	pl3
+F702  0583         	INC	DPH
+F704  E583         pl3:	MOV	A,DPH
+F706  B47B00       	CJNE	A,#7BH,pl4
+F709  40D4         pl4:	JC	pl1
+F70B  7F03         plbad:	MOV	R7,#3
+F70D  22           	RET
+                   
+                   ; acha entrada livre na raiz (00 ou E5): DIRSEC/DIRFI. R7=0 ok, 6 raiz cheia, 2 erro
+F70E  12F1AF       dirslot: LCALL	dirfirst
+F711  EF           	MOV	A,R7
+F712  6001         	JZ	ds1
+F714  22           	RET
+F715  12F196       ds1:	LCALL	direntp
+F718  E0           	MOVX	A,@DPTR
+F719  6003         	JZ	dsok
+F71B  B4E517       	CJNE	A,#0E5H,dsnx
+F71E  907F64       dsok:	MOV	DPTR,#CURLBA
+F721  12ECEB       	LCALL	ld32
+F724  907F8C       	MOV	DPTR,#DIRSEC
+F727  12ECF7       	LCALL	st32
+F72A  907F49       	MOV	DPTR,#DIRIDX
+F72D  E0           	MOVX	A,@DPTR
+F72E  907F90       	MOV	DPTR,#DIRFI
+F731  F0           	MOVX	@DPTR,A
+F732  7F00         	MOV	R7,#0
+F734  22           	RET
+F735  12F1FD       dsnx:	LCALL	dirnext
+F738  EF           	MOV	A,R7
+F739  60DA         	JZ	ds1
+F73B  B40103       	CJNE	A,#1,dse
+F73E  7F06         	MOV	R7,#6
+F740  22           	RET
+F741  7F02         dse:	MOV	R7,#2
+F743  22           	RET
+                   
+                   ; le DIRSEC em BUF e posiciona DIRIDX=DIRFI. R7=0 ok
+F744  907F8C       getdirsec: MOV	DPTR,#DIRSEC
+F747  12ECEB       	LCALL	ld32
+F74A  12ED8F       	LCALL	setlba
+F74D  12ED95       	LCALL	setbuf
+F750  12EED1       	LCALL	rdsec
+F753  907F90       	MOV	DPTR,#DIRFI
+F756  E0           	MOVX	A,@DPTR
+F757  907F49       	MOV	DPTR,#DIRIDX
+F75A  F0           	MOVX	@DPTR,A
+F75B  22           	RET
+                   ; grava BUF em DIRSEC. R7=0 ok
+F75C  907F8C       putdirsec: MOV	DPTR,#DIRSEC
+F75F  12ECEB       	LCALL	ld32
+F762  12ED8F       	LCALL	setlba
+F765  12ED95       	LCALL	setbuf
+F768  02EF2A       	LJMP	wrsec
+                   
+                   ; remove o arquivo NAME. R7=0 ok, 1 nao achou, 2 erro
+F76B  12F289       killfile: LCALL	dirfind
+F76E  EF           	MOV	A,R7
+F76F  6001         	JZ	kf1
+F771  22           	RET
+F772  12F744       kf1:	LCALL	getdirsec
+F775  EF           	MOV	A,R7
+F776  6003         	JZ	kf2
+F778  7F02         	MOV	R7,#2
+F77A  22           	RET
+F77B  12F196       kf2:	LCALL	direntp
+F77E  74E5         	MOV	A,#0E5H
+F780  F0           	MOVX	@DPTR,A
+F781  12F75C       	LCALL	putdirsec
+F784  EF           	MOV	A,R7
+F785  6003         	JZ	kf3
+F787  7F02         	MOV	R7,#2
+F789  22           	RET
+F78A  907F70       kf3:	MOV	DPTR,#FCLUS
+F78D  12ECEB       	LCALL	ld32
+F790  EC           	MOV	A,R4
+F791  4D           	ORL	A,R5
+F792  4E           	ORL	A,R6
+F793  7006         	JNZ	kf4
+F795  EF           	MOV	A,R7
+F796  B40200       	CJNE	A,#2,kf3a
+F799  400A         kf3a:	JC	kf5
+F79B  907F60       kf4:	MOV	DPTR,#CURCL
+F79E  12ECF7       	LCALL	st32
+F7A1  12F6A9       	LCALL	freechain
+F7A4  22           	RET
+F7A5  7F00         kf5:	MOV	R7,#0
+F7A7  22           	RET
+                   
+                   ; grava o programa BASIC (0200h..EOF) em NAME. R7: 0 ok, 2 erro SD, 3 programa invalido, 5 disco cheio, 6 raiz cheia
+F7A8  12F6DC       savefile: LCALL	proglen
+F7AB  EF           	MOV	A,R7
+F7AC  6001         	JZ	sv0
+F7AE  22           	RET
+F7AF  12F289       sv0:	LCALL	dirfind
+F7B2  EF           	MOV	A,R7
+F7B3  7014         	JNZ	sv1
+F7B5  7401         	MOV	A,#1
+F7B7  907FD3       	MOV	DPTR,#OVER
+F7BA  F0           	MOVX	@DPTR,A
+F7BB  907F70       	MOV	DPTR,#FCLUS
+F7BE  12ECEB       	LCALL	ld32
+F7C1  907FB3       	MOV	DPTR,#OLDCL
+F7C4  12ECF7       	LCALL	st32
+F7C7  800F         	SJMP	sv3
+F7C9  B4010B       sv1:	CJNE	A,#1,sv2
+F7CC  E4           	CLR	A
+F7CD  907FD3       	MOV	DPTR,#OVER
+F7D0  F0           	MOVX	@DPTR,A
+F7D1  12F70E       	LCALL	dirslot
+F7D4  EF           	MOV	A,R7
+F7D5  6001         	JZ	sv3
+F7D7  22           sv2:	RET
+F7D8  907FCF       sv3:	MOV	DPTR,#PLEN+2		; setores = (PLEN+511)>>9
+F7DB  E0           	MOVX	A,@DPTR
+F7DC  FE           	MOV	R6,A
+F7DD  A3           	INC	DPTR
+F7DE  E0           	MOVX	A,@DPTR
+F7DF  24FF         	ADD	A,#0FFH
+F7E1  EE           	MOV	A,R6
+F7E2  3401         	ADDC	A,#1
+F7E4  C3           	CLR	C
+F7E5  13           	RRC	A
+F7E6  907FCB       	MOV	DPTR,#REMS
+F7E9  F0           	MOVX	@DPTR,A
+F7EA  E4           	CLR	A
+F7EB  907FBB       	MOV	DPTR,#PREV
+F7EE  F0           	MOVX	@DPTR,A
+F7EF  A3           	INC	DPTR
+F7F0  F0           	MOVX	@DPTR,A
+F7F1  A3           	INC	DPTR
+F7F2  F0           	MOVX	@DPTR,A
+F7F3  A3           	INC	DPTR
+F7F4  F0           	MOVX	@DPTR,A
+F7F5  907FB7       	MOV	DPTR,#NEWCL
+F7F8  F0           	MOVX	@DPTR,A
+F7F9  A3           	INC	DPTR
+F7FA  F0           	MOVX	@DPTR,A
+F7FB  A3           	INC	DPTR
+F7FC  F0           	MOVX	@DPTR,A
+F7FD  A3           	INC	DPTR
+F7FE  F0           	MOVX	@DPTR,A
+F7FF  907FD1       	MOV	DPTR,#SRCP
+F802  7402         	MOV	A,#2
+F804  F0           	MOVX	@DPTR,A
+F805  A3           	INC	DPTR
+F806  E4           	CLR	A
+F807  F0           	MOVX	@DPTR,A
+F808  907FBF       	MOV	DPTR,#HINT
+F80B  E4           	CLR	A
+F80C  F0           	MOVX	@DPTR,A
+F80D  A3           	INC	DPTR
+F80E  F0           	MOVX	@DPTR,A
+F80F  A3           	INC	DPTR
+F810  F0           	MOVX	@DPTR,A
+F811  A3           	INC	DPTR
+F812  7402         	MOV	A,#2
+F814  F0           	MOVX	@DPTR,A
+F815  12F5D7       svcl:	LCALL	findfree
+F818  EF           	MOV	A,R7
+F819  6006         	JZ	sv4
+F81B  B40102       	CJNE	A,#1,svr
+F81E  7F05         	MOV	R7,#5
+F820  22           svr:	RET
+F821  907FC5       sv4:	MOV	DPTR,#CC		; CURCL := cluster novo
+F824  12ECEB       	LCALL	ld32
+F827  907F60       	MOV	DPTR,#CURCL
+F82A  12ECF7       	LCALL	st32
+F82D  907FBB       	MOV	DPTR,#PREV
+F830  12ECEB       	LCALL	ld32
+F833  12ED8A       	LCALL	isz32
+F836  700E         	JNZ	sv5
+F838  907FC5       	MOV	DPTR,#CC
+F83B  12ECEB       	LCALL	ld32
+F83E  907FB7       	MOV	DPTR,#NEWCL
+F841  12ECF7       	LCALL	st32
+F844  801F         	SJMP	sv6
+F846  907FBB       sv5:	MOV	DPTR,#PREV
+F849  12ECEB       	LCALL	ld32
+F84C  907FA7       	MOV	DPTR,#SFCL
+F84F  12ECF7       	LCALL	st32
+F852  907FC5       	MOV	DPTR,#CC
+F855  12ECEB       	LCALL	ld32
+F858  907FAB       	MOV	DPTR,#SFVAL
+F85B  12ECF7       	LCALL	st32
+F85E  12F55F       	LCALL	fatset
+F861  EF           	MOV	A,R7
+F862  6001         	JZ	sv6
+F864  22           	RET
+F865  907FC5       sv6:	MOV	DPTR,#CC
+F868  12ECEB       	LCALL	ld32
+F86B  907FBB       	MOV	DPTR,#PREV
+F86E  12ECF7       	LCALL	st32
+F871  12ED5C       	LCALL	inc32
+F874  907FBF       	MOV	DPTR,#HINT
+F877  12ECF7       	LCALL	st32
+F87A  12F0B3       	LCALL	cl2lba
+F87D  907F64       	MOV	DPTR,#CURLBA
+F880  12ECF7       	LCALL	st32
+F883  E4           	CLR	A
+F884  907F4A       	MOV	DPTR,#CURSC
+F887  F0           	MOVX	@DPTR,A
+F888  907FD1       sv7:	MOV	DPTR,#SRCP
+F88B  E0           	MOVX	A,@DPTR
+F88C  F8           	MOV	R0,A
+F88D  A3           	INC	DPTR
+F88E  E0           	MOVX	A,@DPTR
+F88F  907F92       	MOV	DPTR,#DEST+1
+F892  F0           	MOVX	@DPTR,A
+F893  907F91       	MOV	DPTR,#DEST
+F896  E8           	MOV	A,R0
+F897  F0           	MOVX	@DPTR,A
+F898  907F64       	MOV	DPTR,#CURLBA
+F89B  12ECEB       	LCALL	ld32
+F89E  12ED8F       	LCALL	setlba
+F8A1  12EF2A       	LCALL	wrsec
+F8A4  EF           	MOV	A,R7
+F8A5  6003         	JZ	sv8
+F8A7  7F02         	MOV	R7,#2
+F8A9  22           	RET
+F8AA  907FD1       sv8:	MOV	DPTR,#SRCP
+F8AD  E0           	MOVX	A,@DPTR
+F8AE  2402         	ADD	A,#2
+F8B0  F0           	MOVX	@DPTR,A
+F8B1  907FCB       	MOV	DPTR,#REMS
+F8B4  E0           	MOVX	A,@DPTR
+F8B5  14           	DEC	A
+F8B6  F0           	MOVX	@DPTR,A
+F8B7  6020         	JZ	sv9
+F8B9  907F64       	MOV	DPTR,#CURLBA
+F8BC  12ECEB       	LCALL	ld32
+F8BF  12ED5C       	LCALL	inc32
+F8C2  907F64       	MOV	DPTR,#CURLBA
+F8C5  12ECF7       	LCALL	st32
+F8C8  907F4A       	MOV	DPTR,#CURSC
+F8CB  E0           	MOVX	A,@DPTR
+F8CC  04           	INC	A
+F8CD  F0           	MOVX	@DPTR,A
+F8CE  FA           	MOV	R2,A
+F8CF  907F47       	MOV	DPTR,#SPC
+F8D2  E0           	MOVX	A,@DPTR
+F8D3  6A           	XRL	A,R2
+F8D4  70B2         	JNZ	sv7
+F8D6  02F815       	LJMP	svcl
+F8D9  907FBB       sv9:	MOV	DPTR,#PREV		; ultimo cluster := fim de cadeia
+F8DC  12ECEB       	LCALL	ld32
+F8DF  907FA7       	MOV	DPTR,#SFCL
+F8E2  12ECF7       	LCALL	st32
+F8E5  7C0F         	MOV	R4,#0FH
+F8E7  7DFF         	MOV	R5,#0FFH
+F8E9  7EFF         	MOV	R6,#0FFH
+F8EB  7FFF         	MOV	R7,#0FFH
+F8ED  907FAB       	MOV	DPTR,#SFVAL
+F8F0  12ECF7       	LCALL	st32
+F8F3  12F55F       	LCALL	fatset
+F8F6  EF           	MOV	A,R7
+F8F7  6001         	JZ	sv10
+F8F9  22           	RET
+F8FA  12F744       sv10:	LCALL	getdirsec		; entrada de diretorio
+F8FD  EF           	MOV	A,R7
+F8FE  6003         	JZ	sv11
+F900  7F02         	MOV	R7,#2
+F902  22           	RET
+F903  12F196       sv11:	LCALL	direntp
+F906  7A20         	MOV	R2,#32
+F908  E4           sv12:	CLR	A
+F909  F0           	MOVX	@DPTR,A
+F90A  A3           	INC	DPTR
+F90B  DAFB         	DJNZ	R2,sv12
+F90D  7900         	MOV	R1,#0
+F90F  907F78       sv13:	MOV	DPTR,#NAME
+F912  E9           	MOV	A,R1
+F913  2582         	ADD	A,DPL
+F915  F582         	MOV	DPL,A
+F917  E0           	MOVX	A,@DPTR
+F918  FB           	MOV	R3,A
+F919  12F196       	LCALL	direntp
+F91C  E9           	MOV	A,R1
+F91D  2582         	ADD	A,DPL
+F91F  F582         	MOV	DPL,A
+F921  EB           	MOV	A,R3
+F922  F0           	MOVX	@DPTR,A
+F923  09           	INC	R1
+F924  B90BE8       	CJNE	R1,#11,sv13
+F927  12F196       	LCALL	direntp
+F92A  E582         	MOV	A,DPL
+F92C  240B         	ADD	A,#11
+F92E  F582         	MOV	DPL,A
+F930  7420         	MOV	A,#20H
+F932  F0           	MOVX	@DPTR,A
+F933  12F196       	LCALL	direntp			; datas (01/01/2023)
+F936  E582         	MOV	A,DPL
+F938  2410         	ADD	A,#16
+F93A  F582         	MOV	DPL,A
+F93C  7421         	MOV	A,#21H
+F93E  F0           	MOVX	@DPTR,A
+F93F  A3           	INC	DPTR
+F940  7456         	MOV	A,#56H
+F942  F0           	MOVX	@DPTR,A
+F943  12F196       	LCALL	direntp
+F946  E582         	MOV	A,DPL
+F948  2418         	ADD	A,#24
+F94A  F582         	MOV	DPL,A
+F94C  7421         	MOV	A,#21H
+F94E  F0           	MOVX	@DPTR,A
+F94F  A3           	INC	DPTR
+F950  7456         	MOV	A,#56H
+F952  F0           	MOVX	@DPTR,A
+F953  907FB7       	MOV	DPTR,#NEWCL
+F956  12ECEB       	LCALL	ld32
+F959  12F196       	LCALL	direntp
+F95C  E582         	MOV	A,DPL
+F95E  241A         	ADD	A,#26
+F960  F582         	MOV	DPL,A
+F962  EF           	MOV	A,R7
+F963  F0           	MOVX	@DPTR,A
+F964  A3           	INC	DPTR
+F965  EE           	MOV	A,R6
+F966  F0           	MOVX	@DPTR,A
+F967  12F196       	LCALL	direntp
+F96A  E582         	MOV	A,DPL
+F96C  2414         	ADD	A,#20
+F96E  F582         	MOV	DPL,A
+F970  ED           	MOV	A,R5
+F971  F0           	MOVX	@DPTR,A
+F972  A3           	INC	DPTR
+F973  EC           	MOV	A,R4
+F974  F0           	MOVX	@DPTR,A
+F975  907FCD       	MOV	DPTR,#PLEN
+F978  12ECEB       	LCALL	ld32
+F97B  12F196       	LCALL	direntp
+F97E  E582         	MOV	A,DPL
+F980  241C         	ADD	A,#28
+F982  F582         	MOV	DPL,A
+F984  EF           	MOV	A,R7
+F985  F0           	MOVX	@DPTR,A
+F986  A3           	INC	DPTR
+F987  EE           	MOV	A,R6
+F988  F0           	MOVX	@DPTR,A
+F989  A3           	INC	DPTR
+F98A  ED           	MOV	A,R5
+F98B  F0           	MOVX	@DPTR,A
+F98C  A3           	INC	DPTR
+F98D  EC           	MOV	A,R4
+F98E  F0           	MOVX	@DPTR,A
+F98F  12F75C       	LCALL	putdirsec
+F992  EF           	MOV	A,R7
+F993  6003         	JZ	sv14
+F995  7F02         	MOV	R7,#2
+F997  22           	RET
+F998  907FD3       sv14:	MOV	DPTR,#OVER
+F99B  E0           	MOVX	A,@DPTR
+F99C  7003         	JNZ	sv15
+F99E  7F00         	MOV	R7,#0
+F9A0  22           	RET
+F9A1  907FB3       sv15:	MOV	DPTR,#OLDCL
+F9A4  12ECEB       	LCALL	ld32
+F9A7  907F60       	MOV	DPTR,#CURCL
+F9AA  12ECF7       	LCALL	st32
+F9AD  02F6A9       	LJMP	freechain
+                   
+                   ; ===================== COMANDOS BASIC: SAVE / LOAD / FILES / KILL =====================
+                   TEROT	EQU	0C711H
+F9B0  FD           pc:	MOV	R5,A
+F9B1  02C711       	LJMP	TEROT
+                   
+F9B4  0508         incptr:	INC	08H
+F9B6  E508         	MOV	A,08H
+F9B8  7002         	JNZ	ip1
+F9BA  050A         	INC	0AH
+F9BC  22           ip1:	RET
+                   
+                   ; erro: R7 = codigo 1..9
+F9BD  EF           sderr:	MOV	A,R7
+F9BE  14           	DEC	A
+F9BF  23           	RL	A
+F9C0  F8           	MOV	R0,A
+F9C1  90F9D2       	MOV	DPTR,#sdmsgtab
+F9C4  93           	MOVC	A,@A+DPTR
+F9C5  FB           	MOV	R3,A
+F9C6  E8           	MOV	A,R0
+F9C7  04           	INC	A
+F9C8  93           	MOVC	A,@A+DPTR
+F9C9  F9           	MOV	R1,A
+F9CA  7407         	MOV	A,#7
+F9CC  12C030       	LCALL	0C030H
+F9CF  02E535       	LJMP	error
+F9D2  F9E4         sdmsgtab: DW	sm1
+F9D4  F9FA         	DW	sm2
+F9D6  FA0D         	DW	sm3
+F9D8  FA2B         	DW	sm4
+F9DA  FA43         	DW	sm5
+F9DC  FA54         	DW	sm6
+F9DE  FA6A         	DW	sm7
+F9E0  FA7C         	DW	sm8
+F9E2  FA99         	DW	sm9
+F9E4  4552524F..   sm1:	DB	'ERROR: FILE NOT FOUND'
+F9F9  22           	DB	22H
+F9FA  4552524F..   sm2:	DB	'ERROR: SD CARD I/O'
+FA0C  22           	DB	22H
+FA0D  4552524F..   sm3:	DB	'ERROR: BAD OR TOO BIG PROGRAM'
+FA2A  22           	DB	22H
+FA2B  4552524F..   sm4:	DB	'ERROR: NOT A BASIC FILE'
+FA42  22           	DB	22H
+FA43  4552524F..   sm5:	DB	'ERROR: DISK FULL'
+FA53  22           	DB	22H
+FA54  4552524F..   sm6:	DB	'ERROR: DIRECTORY FULL'
+FA69  22           	DB	22H
+FA6A  4552524F..   sm7:	DB	'ERROR: NO SD CARD'
+FA7B  22           	DB	22H
+FA7C  4552524F..   sm8:	DB	'ERROR: NO FAT16/FAT32 VOLUME'
+FA98  22           	DB	22H
+FA99  4552524F..   sm9:	DB	'ERROR: BAD FILE NAME'
+FAAD  22           	DB	22H
+FAAE  222A2B2C..   forb:	DB	'"*+,/:;<=>?[\]|'
+FABD  00           	DB	0
+                   
+                   ; C=1 se o caractere em A for invalido em nome 8.3
+FABE  B42100       okchar:	CJNE	A,#21H,ok1
+FAC1  4010         ok1:	JC	okbad
+FAC3  B47F00       	CJNE	A,#7FH,ok2
+FAC6  500B         ok2:	JNC	okbad
+FAC8  FF           	MOV	R7,A
+FAC9  90FAAE       	MOV	DPTR,#forb
+FACC  E4           okl:	CLR	A
+FACD  93           	MOVC	A,@A+DPTR
+FACE  6008         	JZ	okgood
+FAD0  B50702       	CJNE	A,07H,okn
+FAD3  D3           okbad:	SETB	C
+FAD4  22           	RET
+FAD5  A3           okn:	INC	DPTR
+FAD6  80F4         	SJMP	okl
+FAD8  EF           okgood:	MOV	A,R7
+FAD9  C3           	CLR	C
+FADA  22           	RET
+                   
+                   ; le "NOME[.EXT]" do texto BASIC para NAME. R7=0 ok, 9 nome ruim
+FADB  907F78       getname: MOV	DPTR,#NAME
+FADE  7A0B         	MOV	R2,#11
+FAE0  7420         gn00:	MOV	A,#' '
+FAE2  F0           	MOVX	@DPTR,A
+FAE3  A3           	INC	DPTR
+FAE4  DAFA         	DJNZ	R2,gn00
+FAE6  850882       gn0:	MOV	DPL,08H
+FAE9  850A83       	MOV	DPH,0AH
+FAEC  E0           	MOVX	A,@DPTR
+FAED  B42005       	CJNE	A,#' ',gn1
+FAF0  12F9B4       	LCALL	incptr
+FAF3  80F1         	SJMP	gn0
+FAF5  B42274       gn1:	CJNE	A,#'"',gnbad
+FAF8  12F9B4       	LCALL	incptr
+FAFB  7900         	MOV	R1,#0
+FAFD  7A00         	MOV	R2,#0
+FAFF  7B00         	MOV	R3,#0
+FB01  850882       gn2:	MOV	DPL,08H
+FB04  850A83       	MOV	DPH,0AH
+FB07  E0           	MOVX	A,@DPTR
+FB08  B42205       	CJNE	A,#'"',gn3
+FB0B  12F9B4       	LCALL	incptr
+FB0E  8045         	SJMP	gnend
+FB10  B42E0A       gn3:	CJNE	A,#'.',gn4
+FB13  EA           	MOV	A,R2
+FB14  7056         	JNZ	gnbad
+FB16  7A01         	MOV	R2,#1
+FB18  12F9B4       	LCALL	incptr
+FB1B  80E4         	SJMP	gn2
+FB1D  12FABE       gn4:	LCALL	okchar
+FB20  404A         	JC	gnbad
+FB22  B46100       	CJNE	A,#'a',gn4a
+FB25  4008         gn4a:	JC	gn4b
+FB27  B47B00       	CJNE	A,#7BH,gn4c
+FB2A  5003         gn4c:	JNC	gn4b
+FB2C  C3           	CLR	C
+FB2D  9420         	SUBB	A,#20H
+FB2F  F5F0         gn4b:	MOV	B,A
+FB31  EA           	MOV	A,R2
+FB32  7009         	JNZ	gn5
+FB34  B90802       	CJNE	R1,#8,gn4d
+FB37  8033         	SJMP	gnbad
+FB39  E9           gn4d:	MOV	A,R1
+FB3A  09           	INC	R1
+FB3B  8009         	SJMP	gn6
+FB3D  BB0302       gn5:	CJNE	R3,#3,gn5a
+FB40  802A         	SJMP	gnbad
+FB42  EB           gn5a:	MOV	A,R3
+FB43  0B           	INC	R3
+FB44  2408         	ADD	A,#8
+FB46  2478         gn6:	ADD	A,#LOW NAME
+FB48  F582         	MOV	DPL,A
+FB4A  75837F       	MOV	DPH,#HIGH NAME
+FB4D  E5F0         	MOV	A,B
+FB4F  F0           	MOVX	@DPTR,A
+FB50  12F9B4       	LCALL	incptr
+FB53  80AC         	SJMP	gn2
+FB55  E9           gnend:	MOV	A,R1
+FB56  6014         	JZ	gnbad
+FB58  EB           	MOV	A,R3
+FB59  700E         	JNZ	gnok
+FB5B  907F80       	MOV	DPTR,#NAME+8
+FB5E  7442         	MOV	A,#'B'
+FB60  F0           	MOVX	@DPTR,A
+FB61  A3           	INC	DPTR
+FB62  7441         	MOV	A,#'A'
+FB64  F0           	MOVX	@DPTR,A
+FB65  A3           	INC	DPTR
+FB66  7453         	MOV	A,#'S'
+FB68  F0           	MOVX	@DPTR,A
+FB69  7F00         gnok:	MOV	R7,#0
+FB6B  22           	RET
+FB6C  7F09         gnbad:	MOV	R7,#9
+FB6E  22           	RET
+                   
+FB6F  12EDF4       sdopen:	LCALL	sdinit
+FB72  EF           	MOV	A,R7
+FB73  6003         	JZ	so1
+FB75  7F07         	MOV	R7,#7
+FB77  22           	RET
+FB78  12EF95       so1:	LCALL	mount
+FB7B  EF           	MOV	A,R7
+FB7C  6008         	JZ	so9
+FB7E  B40103       	CJNE	A,#1,so2
+FB81  7F02         	MOV	R7,#2
+FB83  22           	RET
+FB84  7F08         so2:	MOV	R7,#8
+FB86  22           so9:	RET
+                   
+FB87  12FADB       sdsave:	LCALL	getname
+FB8A  EF           	MOV	A,R7
+FB8B  7040         	JNZ	sdfail
+FB8D  12FB6F       	LCALL	sdopen
+FB90  EF           	MOV	A,R7
+FB91  703A         	JNZ	sdfail
+FB93  12F7A8       	LCALL	savefile
+FB96  EF           	MOV	A,R7
+FB97  7034         	JNZ	sdfail
+FB99  22           	RET
+FB9A  12FADB       sdload:	LCALL	getname
+FB9D  EF           	MOV	A,R7
+FB9E  702D         	JNZ	sdfail
+FBA0  12FB6F       	LCALL	sdopen
+FBA3  EF           	MOV	A,R7
+FBA4  7027         	JNZ	sdfail
+FBA6  12F45C       	LCALL	loadfile
+FBA9  EF           	MOV	A,R7
+FBAA  7021         	JNZ	sdfail
+FBAC  22           	RET
+FBAD  12FADB       sdkill:	LCALL	getname
+FBB0  EF           	MOV	A,R7
+FBB1  701A         	JNZ	sdfail
+FBB3  12FB6F       	LCALL	sdopen
+FBB6  EF           	MOV	A,R7
+FBB7  7014         	JNZ	sdfail
+FBB9  12F76B       	LCALL	killfile
+FBBC  EF           	MOV	A,R7
+FBBD  700E         	JNZ	sdfail
+FBBF  22           	RET
+FBC0  12FB6F       sdfiles: LCALL	sdopen
+FBC3  EF           	MOV	A,R7
+FBC4  7007         	JNZ	sdfail
+FBC6  12F3EB       	LCALL	files
+FBC9  EF           	MOV	A,R7
+FBCA  7001         	JNZ	sdfail
+FBCC  22           	RET
+FBCD  02F9BD       sdfail:	LJMP	sderr
+                   
+                   		end
+                   
+
+SIMBOLOS
+ACKOK                    CODE   E4EF
+ADD32M                   CODE   ED19
+BC1                      CODE   EC5D
+BC2                      CODE   EC6D
+BD0                      CODE   EC7E
+BDIV                     CODE   EC20
+BDONE                    CODE   EC34
+BEEP                     CODE   EBD0
+BEEP0                    CODE   EBD5
+BEEP1                    CODE   EC16
+BEEP2                    CODE   EC07
+BEEPERR                  CODE   ECB9
+BEEPMSG                  CODE   ECC5
+BEEP_E                   CODE   EBD2
+BEEP_X                   CODE   EC96
+BMS                      CODE   EC55
+BNEXT                    CODE   EC85
+BN_OK                    CODE   EC43
+BUF                      EQU    7D00
+BUSY                     EQU    0004
+BUZZ                     BIT    00B5
+CALCMAX                  CODE   F329
+CARG                     EQU    7F88
+CC                       EQU    7FC5
+CL1                      CODE   F0C4
+CL2                      CODE   F0C9
+CL2LBA                   CODE   F0B3
+CL3                      CODE   F0D2
+CMPNAME                  CODE   F2B2
+CN1                      CODE   F2B4
+CN9                      CODE   F2D0
+CNT                      EQU    7F45
+CS                       BIT    00B3
+CURCL                    EQU    7F60
+CURLBA                   EQU    7F64
+CURSC                    EQU    7F4A
+DATALBA                  EQU    7F58
+DEC32                    CODE   ED6A
+DELAY                    CODE   E51E
+DEST                     EQU    7F91
+DF16                     CODE   F1D0
+DFRD                     CODE   F1E8
+DFRD0                    CODE   F1E2
+DFZ                      CODE   F1FC
+DF_ER                    CODE   F2AF
+DF_L                     CODE   F290
+DF_NF                    CODE   F2AC
+DF_NX                    CODE   F2A3
+DIRENTP                  CODE   F196
+DIRFI                    EQU    7F90
+DIRFIND                  CODE   F289
+DIRFIRST                 CODE   F1AF
+DIRIDX                   EQU    7F49
+DIRNEXT                  CODE   F1FD
+DIRSEC                   EQU    7F8C
+DIRSLOT                  CODE   F70E
+DIV10                    CODE   F36F
+DLEFT                    EQU    7F68
+DN1                      CODE   F208
+DN16                     CODE   F23A
+DN2                      CODE   F20B
+DN3                      CODE   F22E
+DNINC                    CODE   F251
+DO_SFR                   CODE   E5CE
+DS1                      CODE   F715
+DSE                      CODE   F741
+DSNX                     CODE   F735
+DSOK                     CODE   F71E
+DV1                      CODE   F373
+DV2                      CODE   F38A
+EK1                      CODE   F26A
+EK2                      CODE   F270
+EK3                      CODE   F27F
+EK4                      CODE   F286
+ENTKIND                  CODE   F263
+ERROR                    CODE   E535
+FATLBA                   EQU    7F4C
+FATLOC                   CODE   F0D8
+FATNEXT                  CODE   F124
+FATPTR                   CODE   F541
+FATSET                   CODE   F55F
+FATSUM                   CODE   F09F
+FATSZ                    EQU    7F50
+FC1                      CODE   F6C1
+FC2                      CODE   F6D3
+FCLUS                    EQU    7F70
+FCNT                     EQU    7FCA
+FF0                      CODE   F5EA
+FF00                     CODE   F5E6
+FF0A                     CODE   F60E
+FF1                      CODE   F61E
+FF1A                     CODE   F62F
+FF1B                     CODE   F64D
+FF2                      CODE   F653
+FF3                      CODE   F65E
+FF4                      CODE   F660
+FF5                      CODE   F6A6
+FILES                    CODE   F3EB
+FINDFREE                 CODE   F5D7
+FL1                      CODE   F3F2
+FL2                      CODE   F3FA
+FL3                      CODE   F400
+FL4                      CODE   F431
+FL5                      CODE   F440
+FLE                      CODE   F44F
+FLNX                     CODE   F443
+FN3                      CODE   F142
+FN4                      CODE   F169
+FN5                      CODE   F16C
+FNEND                    CODE   F17A
+FOFF                     EQU    7F83
+FOFH                     EQU    7FA3
+FORB                     CODE   FAAE
+FREECHAIN                CODE   F6A9
+FREECL                   EQU    7F93
+FRES                     EQU    7FC9
+FS1                      CODE   F0AA
+FSIZE                    EQU    7F74
+FTYPE                    EQU    7F46
+FX16                     CODE   F109
+FX2                      CODE   F11E
+GE1                      CODE   F2EA
+GE1B                     CODE   F2EE
+GETDIRSEC                CODE   F744
+GETENT                   CODE   F2D3
+GETNAME                  CODE   FADB
+GN0                      CODE   FAE6
+GN00                     CODE   FAE0
+GN1                      CODE   FAF5
+GN2                      CODE   FB01
+GN3                      CODE   FB10
+GN4                      CODE   FB1D
+GN4A                     CODE   FB25
+GN4B                     CODE   FB2F
+GN4C                     CODE   FB2A
+GN4D                     CODE   FB39
+GN5                      CODE   FB3D
+GN5A                     CODE   FB42
+GN6                      CODE   FB46
+GNBAD                    CODE   FB6C
+GNEND                    CODE   FB55
+GNOK                     CODE   FB69
+HINT                     EQU    7FBF
+I2CERRMSG                CODE   E540
+I2CERROR                 CODE   E52C
+I2CGET                   CODE   E4F2
+I2CPUT                   CODE   E4BC
+I2CSTART                 CODE   E498
+I2CSTOP                  CODE   E4AE
+I32X                     CODE   ED69
+IE0                      CODE   F185
+IE1                      CODE   F187
+IE2                      CODE   F190
+IE8                      CODE   F192
+IE9                      CODE   F194
+INC32                    CODE   ED5C
+INCPTR                   CODE   F9B4
+IP1                      CODE   F9BC
+IR1                      CODE   E8A5
+ISEOC                    CODE   F17D
+ISHIGH                   CODE   E4A8
+ISZ32                    CODE   ED8A
+IW1                      CODE   E889
+I_RD                     CODE   E8A1
+I_START                  CODE   E86B
+I_STOP                   CODE   E87A
+I_WR                     CODE   E887
+KF1                      CODE   F772
+KF2                      CODE   F77B
+KF3                      CODE   F78A
+KF3A                     CODE   F799
+KF4                      CODE   F79B
+KF5                      CODE   F7A5
+KILLFILE                 CODE   F76B
+LA1                      CODE   EECB
+LASTCL                   EQU    7F97
+LBA                      EQU    7F40
+LBA2ARG                  CODE   EEB4
+LCDADR                   EQU    0019
+LCDCHR                   CODE   EB4F
+LCDCHR0                  CODE   EB54
+LCDCLR                   CODE   EADD
+LCDCLS                   CODE   EAF8
+LCDCOL                   EQU    001B
+LCDCOLS                  EQU    001C
+LCDC_E                   CODE   EB51
+LCDEM                    EQU    001E
+LCDERR                   CODE   EA90
+LCDERRMSG                CODE   EA9C
+LCDINIT                  CODE   E9F2
+LCDINIT0                 CODE   E9F7
+LCDI_E                   CODE   E9F4
+LCDI_F                   CODE   EA5E
+LCDOUT                   CODE   EB65
+LCDOUT0                  CODE   EB99
+LCDPOS                   CODE   EB22
+LCDROW                   EQU    001A
+LCDROWS                  EQU    001D
+LCDTYP                   EQU    001F
+LCD_CMD                  CODE   E9E8
+LCD_DAT                  CODE   E9ED
+LCD_GOTO2                CODE   EAFB
+LCD_HWINIT               CODE   EAB4
+LCD_NIB                  CODE   E9C2
+LCD_PCF                  CODE   E9B0
+LCD_SEND                 CODE   E9D2
+LCD_WAIT                 CODE   E9DF
+LCL1                     CODE   EAEC
+LD32                     CODE   ECEB
+LDEST                    EQU    7FA5
+LDLE16                   CODE   ED0F
+LDLE32                   CODE   ED03
+LF1                      CODE   F466
+LF2                      CODE   F474
+LF3                      CODE   F481
+LFBAD                    CODE   F53B
+LFBIG                    CODE   F463
+LFCL                     CODE   F498
+LFDONE                   CODE   F521
+LFERR                    CODE   F514
+LFOK                     CODE   F483
+LFSEC                    CODE   F4A6
+LFWIPE                   CODE   F51A
+LG0                      CODE   EB0E
+LG1                      CODE   EB12
+LG2                      CODE   EB13
+LI0                      CODE   EA67
+LI00                     CODE   EA61
+LI1                      CODE   EA69
+LI2                      CODE   EAB8
+LI9                      CODE   EA7E
+LO1                      CODE   EB9D
+LO1B                     CODE   EBA7
+LO2                      CODE   EBAD
+LO3                      CODE   EBB3
+LO3A                     CODE   EBBA
+LO3B                     CODE   EBC3
+LO4                      CODE   EBC9
+LOADFILE                 CODE   F45C
+LPOS0                    CODE   EB27
+LPOS_E                   CODE   EB24
+LT2                      CODE   EA33
+LT2B                     CODE   EA3F
+LT3                      CODE   EA47
+LT4                      CODE   EA53
+LW1                      CODE   E9E1
+LW2                      CODE   E9E3
+MAXCL                    EQU    7FAF
+MC1                      CODE   F33A
+MC2                      CODE   F34B
+MC3                      CODE   F350
+MC4                      CODE   F359
+MISO                     BIT    0094
+MN1                      CODE   EFB6
+MN16                     CODE   F035
+MN16A                    CODE   F043
+MN2                      CODE   EFC3
+MN2A                     CODE   EFCC
+MN2B                     CODE   EFE4
+MN3                      CODE   EFEF
+MN32                     CODE   F06C
+MNBAD                    CODE   F032
+MNOK                     CODE   F096
+MNTOK                    EQU    7F4B
+MOSI                     BIT    0093
+MOUNT                    CODE   EF95
+NACK                     EQU    0008
+NAME                     EQU    7F78
+NEWCL                    EQU    7FB7
+NFATS                    EQU    7F48
+OFS                      EQU    7FC3
+OFSPTR                   CODE   F551
+OK1                      CODE   FAC1
+OK2                      CODE   FAC6
+OKBAD                    CODE   FAD3
+OKCHAR                   CODE   FABE
+OKGOOD                   CODE   FAD8
+OKL                      CODE   FACC
+OKN                      CODE   FAD5
+OLDCL                    EQU    7FB3
+OVER                     EQU    7FD3
+PART                     EQU    7F84
+PC                       CODE   F9B0
+PCRLF                    CODE   F365
+PD1                      CODE   F38F
+PD2                      CODE   F39D
+PDEC32                   CODE   F38D
+PL1                      CODE   F6DF
+PL2                      CODE   F6FA
+PL3                      CODE   F704
+PL4                      CODE   F709
+PLBAD                    CODE   F70B
+PLEN                     EQU    7FCD
+PN1                      CODE   F3A9
+PN2                      CODE   F3B7
+PN3                      CODE   F3BF
+PN4                      CODE   F3CD
+PN5                      CODE   F3D5
+PN6                      CODE   F3E2
+PNAME                    CODE   F3A5
+PREV                     EQU    7FBB
+PROGLEN                  CODE   F6DC
+PUTDIRSEC                CODE   F75C
+QUIT                     CODE   E52B
+RD1                      CODE   EEE4
+RD2                      CODE   EEEE
+RD3                      CODE   EEF7
+RD4                      CODE   EF06
+RD9                      CODE   EF25
+RDSEC                    CODE   EED1
+RDSFR                    CODE   E57E
+READ                     CODE   E4F4
+REMS                     EQU    7FCB
+ROOTCL                   EQU    7F5C
+ROOTLBA                  EQU    7F54
+ROWTAB                   CODE   EB1E
+RSECS                    EQU    7F6C
+RTCERRMSG                CODE   E98B
+RTCERROR                 CODE   E97F
+RTCNACK                  CODE   E97C
+RTCR                     CODE   E8C3
+RTCR0                    CODE   E8CB
+RTCR1                    CODE   E91A
+RTCR_E                   CODE   E8C5
+RTCR_N                   CODE   E8C8
+RTCW                     CODE   E927
+RTCW0                    CODE   E92F
+RTCW1                    CODE   E960
+RTCW_E                   CODE   E929
+RTCW_N                   CODE   E92C
+SAVEFILE                 CODE   F7A8
+SB1                      CODE   EDA2
+SC1                      CODE   EDD9
+SC2                      CODE   EDE3
+SCK                      BIT    0092
+SCL                      BIT    0091
+SCLHIGH                  CODE   E51F
+SDA                      BIT    0090
+SDCMD                    CODE   EDB2
+SDERR                    CODE   F9BD
+SDFAIL                   CODE   FBCD
+SDFILES                  CODE   FBC0
+SDHC                     EQU    7F44
+SDINIT                   CODE   EDF4
+SDKILL                   CODE   FBAD
+SDLOAD                   CODE   FB9A
+SDMSGTAB                 CODE   F9D2
+SDOPEN                   CODE   FB6F
+SDSAVE                   CODE   FB87
+SEND                     CODE   E4CC
+SETARG                   CODE   EDE5
+SETBUF                   CODE   ED95
+SETDEST                  CODE   F452
+SETLBA                   CODE   ED8F
+SETSCL                   CODE   E521
+SETSDA                   CODE   E49D
+SFCL                     EQU    7FA7
+SFRERRMSG                CODE   E55B
+SFRERROR                 CODE   E573
+SFRGETTAB                CODE   E5ED
+SFRPUTTAB                CODE   E5EB
+SFVAL                    EQU    7FAB
+SHL32                    CODE   ED7C
+SHR32                    CODE   ED4E
+SI0                      CODE   EE23
+SI0B                     CODE   EE3F
+SI1                      CODE   EDFE
+SI2                      CODE   EE41
+SI3                      CODE   EE4D
+SI4                      CODE   EE81
+SI5                      CODE   EEA0
+SIERR                    CODE   EEB1
+SKC1                     CODE   ECAD
+SKC9                     CODE   ECB8
+SKIPCOMMA                CODE   EC99
+SM1                      CODE   F9E4
+SM2                      CODE   F9FA
+SM3                      CODE   FA0D
+SM4                      CODE   FA2B
+SM5                      CODE   FA43
+SM6                      CODE   FA54
+SM7                      CODE   FA6A
+SM8                      CODE   FA7C
+SM9                      CODE   FA99
+SO1                      CODE   FB78
+SO2                      CODE   FB84
+SO9                      CODE   FB86
+SPC                      EQU    7F47
+SPIBYTE                  CODE   EDA0
+SRCP                     EQU    7FD1
+ST32                     CODE   ECF7
+STATUS                   EQU    0018
+SUB32M                   CODE   ED2F
+SV0                      CODE   F7AF
+SV1                      CODE   F7C9
+SV10                     CODE   F8FA
+SV11                     CODE   F903
+SV12                     CODE   F908
+SV13                     CODE   F90F
+SV14                     CODE   F998
+SV15                     CODE   F9A1
+SV2                      CODE   F7D7
+SV3                      CODE   F7D8
+SV4                      CODE   F821
+SV5                      CODE   F846
+SV6                      CODE   F865
+SV7                      CODE   F888
+SV8                      CODE   F8AA
+SV9                      CODE   F8D9
+SVCL                     CODE   F815
+SVR                      CODE   F820
+T1                       EQU    7F9B
+T2                       EQU    7F9F
+TEMP1                    EQU    000B
+TEROT                    EQU    C711
+TOKENTABLE               CODE   E420
+TOUT                     EQU    0002
+VECTORTABLE              CODE   E400
+WR1                      CODE   EF52
+WR2                      CODE   EF73
+WR3                      CODE   EF7D
+WR7                      CODE   EF86
+WR8                      CODE   EF81
+WR9                      CODE   EF90
+WRSEC                    CODE   EF2A
+WRSFR                    CODE   E5A6
+WSA                      CODE   F577
+WSB                      CODE   F59D
+WSC                      CODE   F5A5
+WSD                      CODE   F5BA
+XBIT                     BIT    002D

@@ -1,84 +1,47 @@
-# 8031 Kit Computer for VCF Southwest
-Welcome to the VCFSW 8031 Computer Build!
+# VCF 8031 Enhanced — Computador 8031 com monitor, bootloader serial e BASIC-52
 
-This PCB was designed for the show with a few goals in mind: 
+Versão em português e aprimorada do kit de computador 8031 do **VCF Southwest** (Raymond Jett / Arcadecomponents), mantida pelo Mutirão Homebrew do [Tabajara Labs](https://tabalabs.com.br).
 
-•	Use a vintage CPU and easy to find parts
+O projeto original, **intocado e em inglês**, está em [`projeto original/`](projeto%20original/). Aqui estão a tradução e as melhorias.
 
-•	Reusable parts
+## O que há de novo
 
-•	Easy to build: No surface mount parts
+Troque o 8031 por um **AT89S52** e a EPROM por uma **EEPROM X28C256**, com ~9 fios e nenhum componente novo, e a placa passa a ter:
 
-•	Flexible power requirements
+- um **monitor** residente no flash do processador (despejo/edição de memória, desmontador, montador de linha, execução, comparação, busca);
+- **carga de programas pela serial** (XMODEM-CRC, 9600 8N1), gravando na EEPROM sem programador;
+- **BASIC-52 V1.31** relocado para ser carregado pela serial e iniciar sozinho, mas totalmente independente do monitor: qualquer outro programa ou linguagem pode ser carregado;
+- mapa de memória com **32 KB contíguos** de EEPROM (8000–FFFF) em quatro compartimentos de 8 KB.
 
-•	Easy to program
+## Conteúdo
 
-•	Easy to interface
+| Pasta/arquivo | Conteúdo |
+|---|---|
+| `manual_pt/` | **Manual de Montagem e Modificações** em português (tradução do manual original + Apêndice A com a modificação passo a passo) — `.docx` e `.pdf` |
+| `rom/` | Imagens prontas: `monitor_mutirao_v1.01` (gravar no AT89S52) e `basic52_c000_v1.01` (carregar por XMODEM com `L C000`) |
+| `firmware/` | Fonte comentado do monitor e do BASIC relocado, listagem, PDF didático e `diff` do BASIC |
+| `ferramentas/` | Montador MCS-51 (`asm51`) e emulador da placa (`emu51`) em Python, mais roteiros de teste |
+| `traducoes/` | READMEs e ReadMes originais traduzidos para o português |
+| `projeto original/` | Cópia fiel do projeto original (docs, esquemas, gerbers, placa de expansão, software) |
+| `LEIA-ME_v1.01.*` | Guia rápido, uso e como recompilar |
 
-•	Expandable
+## Começando
 
-Most of these requirements were easy to meet. The PCB uses a simple 8 to 12v DC, 1A wall wart with a positive center barrel connector, but there was one surface mount connector as an option for those who wanted an alternate power jack to use +5v DC regulated. Using BASIC made it easier to accommodate novice programmers instead of requiring knowledge of assembly or machine code.
+1. Leia o [manual em português](manual_pt/Manual_Montagem_8031_PT_v1.02.pdf): Parte 1 (montagem do kit), Parte 2 (informações técnicas) e **Apêndice A** (modificação).
+2. Grave `rom/monitor_mutirao_v1.01.hex` no AT89S52 e faça as ligações do Apêndice A.
+3. Com o terminal a 9600 8N1, use `L C000` e envie `rom/basic52_c000_v1.01.bin` por XMODEM-CRC.
 
-These processors and most of the parts are easily salvaged from other PCBs. A retro or homebrew build shouldn't be expensive! It works with 8031, 8032, 8051, or 8052 CPUs as it grounds the pin that would force the 805x CPUs to ignore their internal ROMs and boot the BASIC-52 1.2a from EPROM. Kits may be obtained from the Arcadecomponents web site and for folks who want to roll their own, gerbers are located in this repository for self-ordering PCBs from your favorite fab. For those in Europe, the [Heinpragt.nl web store](https://www.heinpragt.nl/?product=nmc27c64q-150-eprom-8031-kit-computer-for-vcf-southwest) sells pre-programmed ROMs and other ICs to help you build the kit without the expensive shipping and tariffs from the USA.
+## Estado e avisos
 
-The unused pins of the microcontroller were brought out to a 20-pin header, labeled CN1, to make for easy expansion. The pins can do both input and output so their use is limited only by your imagination. Latches can be used to hold outputs at a fixed level, transistors can be used to switch larger loads such as relays, and optoisolators can be used to safely interface to the outside world. 
+- O firmware foi validado em **emulador** (monitor completo, XMODEM, EEPROM, BASIC-52 real). A validação na placa física ainda está pendente; veja a seção A.11 do manual.
+- `PROG`, `PGM` e `ERASE` do BASIC não devem ser usados (gravariam na EEPROM de onde o código executa). Use o monitor.
+- Expansões em CN2 que usam endereços 8000h–FFFFh (como o módulo CamelForth em A000h) conflitam com a EEPROM.
+- O BASIC-52 V1.31 vem do repositório 8052AH-BASIC (GPLv3; o cabeçalho informa que o fonte da Intel é de domínio público). A distribuição do código é de responsabilidade do mantenedor.
 
-The expansion interface, labeled CN2, uses a 40-pin header and allows for additional circuitry to be connected to the address and data busses. It includes control signals and decoded chip selects at 8K boundaries to simplify interfacing to the microcontroller.
+## Planos futuros
 
-The computer runs BASIC-52 version 1.2a which was modified by Dan Karmann to run on the 8051 instead of the 8052 architecture which has some minor differences such as one less timer. The 803x/805x architecture is different from what you're probably used to. It has 64K of address space, but has separate 64K RAM and ROM address spaces. This code is not mine so it will not be on this repository but is easily found as a .hex file online. If your EPROM programmer does not support .hex files, you will need a utility to convert the file to binary. These programs may require DOSBox on your Windows PC to run.
+CamelForth recompilado como programa carregável pela serial, Tetris em terminal serial e a aventura *Amazônia*, de Renato Degiovani (porte autorizado).
 
----------
+## Créditos
 
-Computer ROM Memory Map:
-
-0000-1FFFh - BASIC52 1.2 or 1.2a
-
-Computer RAM Memory Map:
-
-0000-007Fh - Internal RAM (803x CPU)
-0080-7FFFh - External 32K x 8 RAM
-or
-0000-00FFh - Internal RAM (805x CPU)
-0100-7FFFh - External 32K x 8 RAM
-
----------
-
-Add-on CamelForth 1.6 module: Available at VCF Southwest 2024 (June 14-16th, 2024), Available here after VCF.
-
-CamelForth is distributed under the GNU General Public License and can be found at: http://www.camelforth.com/page.php?4
-
-Module ROM Memory Map:
-
-2000-3FFFh - BASIC-52 Extensions to add "camel" key word to start CamelForth
-
-A000-BFFFh - CamelForth 1.6
-
-Computer Shared RAM Memory Map (Sits in both RAM and ROM space. This is required by the CamelForth software. It does not use the RAM from 0000-7FFFh.)
-
-E000-EFFFh - Code RAM
-
-F000-FDFFh - Data RAM
-
-FE00-FFFFh - UPHI RAM
-
----------
-
-These are a couple of helpful programs that I found while putting this together
-
-1. A51 Assembler is an 8051 assembler that runs under MS-DOS. It was downloaded off the CamelForth web site at http://www.camelforth.com/page.php?4
-
-When using it to change the starting address of the code from 0000 to 2000h during testing, the .org 0 statement needed to be written as either .org 8192, .org h'2000, or .org 0x2000 to be compiled to the proper starting addresses. If you use .org 2000 then it will write the code to start at 07D0h, which is 2000 in decimal! Yeah, I stumbled over this and got the answer from a nice Redditor. :)
-
-The output of the assembler is in .hex file format. If your EPROM programmer does not support hex files, there are utilities available on the web to convert hex to bin (binary) files. 
-
-2. Tutor51 is a TSR program that can be called up with a quick Alt - Left Shift - T and displays programming tips for the 8051. It came on an old Shareware CD of programming tools. 
-
-Neither will run under Windows 7, 8, or 10 natively, but will run on Windows 7, 8, or 10 inside the DOSBox environment.
-
----------
-
-Glitches, bugs, and oddities: 
-
-My TopMax programmer automatically recognized the .hex file format and loaded the data properly for burning an EPROM, but uploaded the code into the addresses it was assembled to in the buffer. This meant that loading the .hex file for CamelForth put it into the buffer starting at A000. This required a quick copy of code from A000-BFFF to 0000h for programming the EPROMs. YMMV depending on your programmer.
-
-I had circuit timing trouble with AM2764A-1 EPROMs. They would not be 'seen' by the 8031. Switching to a different EPROM took care of the issue.
+Projeto original: Raymond Jett, Arcadecomponents.com (VCF Southwest 2023/2024). BASIC-52: Intel; BASIC-51 1.2a: Dan Karmann; CamelForth: Brad Rodriguez.
