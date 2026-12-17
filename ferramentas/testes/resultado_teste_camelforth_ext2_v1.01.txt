@@ -1,0 +1,344 @@
+=== t16 ===
+>> 1 2 + . 
+   '1 2 + . 3 ok\r\n'
+OK  kernel vivo
+>> ' KILL . 
+   "' KILL . -13477 ok\r\n"
+OK  palavras novas
+>> : T1 1 ; T1 
+   ': T1 1 ; T1 ok\r\n'
+>> SDINIT 
+   'SDINIT ok\r\n'
+OK  fsck inicial
+>> 12288 1300 SAVE DADOS.BIN 
+   '12288 1300 SAVE DADOS.BIN ok\r\n'
+OK  SAVE sem erro
+OK  conteudo de DADOS.BIN identico
+OK  arquivos antigos intactos
+OK  fsck apos SAVE
+>> 12288 5000 SAVE GRANDE.BIN 
+   '12288 5000 SAVE GRANDE.BIN ok\r\n'
+OK  arquivo de 5000 bytes (varios clusters)
+OK  fsck apos SAVE grande
+>> 12288 300 SAVE DADOS.BIN 
+   '12288 300 SAVE DADOS.BIN ok\r\n'
+OK  sobrescrever (menor)
+OK  sem entrada duplicada
+OK  fsck apos sobrescrever (cadeia antiga liberada)
+>> 12288 3000 SAVE DADOS.BIN 
+   '12288 3000 SAVE DADOS.BIN ok\r\n'
+OK  sobrescrever (maior)
+OK  fsck apos sobrescrever maior
+>> 0 0 SAVE VAZIO.TXT 
+   '0 0 SAVE VAZIO.TXT ok\r\n'
+OK  arquivo vazio
+OK  fsck apos vazio
+>> KILL GRANDE.BIN 
+   'KILL GRANDE.BIN ok\r\n'
+OK  KILL removeu
+OK  KILL nao mexeu nos outros
+OK  fsck apos KILL (clusters liberados)
+>> KILL NAOEXISTE.X 
+   'KILL NAOEXISTE.X sem arquivo'
+OK  KILL de arquivo inexistente aborta
+>> 12288 10 SAVE 
+   '12288 10 SAVE nome?'
+OK  SAVE sem nome aborta
+>> 12288 4000 SAVE NOVO.BIN 
+   '12288 4000 SAVE NOVO.BIN ok\r\n'
+OK  SAVE reaproveita clusters liberados
+OK  fsck apos reaproveitar
+>> REC 
+   'REC '
+>> : TRIPLO 3 * ; 
+   ': TRIPLO 3 * ;\r\n'
+>> ( comentario ) 14 TRIPLO . 
+   '( comentario ) 14 TRIPLO .\r\n'
+>> STOP 
+   'STOP\r\nok\r\n'
+>> SAVE PROG.FS 
+   'SAVE PROG.FS ok\r\n'
+OK  REC+SAVE gravou o texto digitado
+OK  fsck apos REC
+>> SLOAD PROG.FS 
+   'SLOAD PROG.FS 42 ok\r\n'
+OK  SLOAD do arquivo gravado (ida e volta): 14 TRIPLO = 42
+RESULTADO: PASSOU
+=== t32 ===
+>> 1 2 + . 
+   '1 2 + . 3 ok\r\n'
+OK  kernel vivo
+>> ' KILL . 
+   "' KILL . -13477 ok\r\n"
+OK  palavras novas
+>> : T1 1 ; T1 
+   ': T1 1 ; T1 ok\r\n'
+>> SDINIT 
+   'SDINIT ok\r\n'
+OK  fsck inicial
+>> 12288 1300 SAVE DADOS.BIN 
+   '12288 1300 SAVE DADOS.BIN ok\r\n'
+OK  SAVE sem erro
+OK  conteudo de DADOS.BIN identico
+OK  arquivos antigos intactos
+OK  fsck apos SAVE
+>> 12288 5000 SAVE GRANDE.BIN 
+   '12288 5000 SAVE GRANDE.BIN ok\r\n'
+OK  arquivo de 5000 bytes (varios clusters)
+OK  fsck apos SAVE grande
+>> 12288 300 SAVE DADOS.BIN 
+   '12288 300 SAVE DADOS.BIN ok\r\n'
+OK  sobrescrever (menor)
+OK  sem entrada duplicada
+OK  fsck apos sobrescrever (cadeia antiga liberada)
+>> 12288 3000 SAVE DADOS.BIN 
+   '12288 3000 SAVE DADOS.BIN ok\r\n'
+OK  sobrescrever (maior)
+OK  fsck apos sobrescrever maior
+>> 0 0 SAVE VAZIO.TXT 
+   '0 0 SAVE VAZIO.TXT ok\r\n'
+OK  arquivo vazio
+OK  fsck apos vazio
+>> KILL GRANDE.BIN 
+   'KILL GRANDE.BIN ok\r\n'
+OK  KILL removeu
+OK  KILL nao mexeu nos outros
+OK  fsck apos KILL (clusters liberados)
+>> KILL NAOEXISTE.X 
+   'KILL NAOEXISTE.X sem arquivo'
+OK  KILL de arquivo inexistente aborta
+>> 12288 10 SAVE 
+   '12288 10 SAVE nome?'
+OK  SAVE sem nome aborta
+>> 12288 4000 SAVE NOVO.BIN 
+   '12288 4000 SAVE NOVO.BIN ok\r\n'
+OK  SAVE reaproveita clusters liberados
+OK  fsck apos reaproveitar
+>> REC 
+   'REC '
+>> : TRIPLO 3 * ; 
+   ': TRIPLO 3 * ;\r\n'
+>> ( comentario ) 14 TRIPLO . 
+   '( comentario ) 14 TRIPLO .\r\n'
+>> STOP 
+   'STOP\r\nok\r\n'
+>> SAVE PROG.FS 
+   'SAVE PROG.FS ok\r\n'
+OK  REC+SAVE gravou o texto digitado
+OK  fsck apos REC
+>> SLOAD PROG.FS 
+   'SLOAD PROG.FS 42 ok\r\n'
+OK  SLOAD do arquivo gravado (ida e volta): 14 TRIPLO = 42
+RESULTADO: PASSOU
+=== tb ===
+clusters 5
+>> SDINIT 
+   'SDINIT ok\r\n'
+>> 10240 7000 SAVE F0.BIN 
+   '10240 7000 SAVE F0.BIN ok\r\n'
+>> 10240 7000 SAVE F1.BIN 
+   '10240 7000 SAVE F1.BIN ok\r\n'
+>> 10240 7000 SAVE F2.BIN 
+   '10240 7000 SAVE F2.BIN ok\r\n'
+>> 10240 7000 SAVE F3.BIN 
+   '10240 7000 SAVE F3.BIN ok\r\n'
+>> 10240 7000 SAVE F4.BIN 
+   '10240 7000 SAVE F4.BIN ok\r\n'
+OK  enche o disco (5 arquivos de 1 cluster)
+OK  fsck disco cheio
+>> 10240 100 SAVE EXTRA.BIN 
+   '10240 100 SAVE EXTRA.BIN SD cheio'
+OK  SAVE em disco cheio aborta
+OK  nao deixou entrada
+OK  fsck: sem cluster orfao apos falha
+>> KILL F0.BIN 
+   'KILL F0.BIN ok\r\n'
+>> 10240 100 SAVE EXTRA.BIN 
+   '10240 100 SAVE EXTRA.BIN ok\r\n'
+OK  depois de KILL ha espaco
+OK  fsck
+>> KILL EXTRA.BIN 
+   'KILL EXTRA.BIN ok\r\n'
+>> 10240 40000 SAVE GRANDE.BIN 
+   '10240 40000 SAVE GRANDE.BIN SD cheio'
+OK  arquivo maior que o espaco livre aborta
+OK  sem entrada
+OK  fsck: cadeia parcial liberada
+>> SDINIT 
+   'SDINIT ok\r\n'
+>> 10240 10 SAVE NOVO.TXT 
+   '10240 10 SAVE NOVO.TXT dir cheio'
+OK  diretorio cheio aborta
+OK  fsck
+>> KILL F05.TXT 
+   'KILL F05.TXT ok\r\n'
+>> 10240 10 SAVE NOVO.TXT 
+   '10240 10 SAVE NOVO.TXT ok\r\n'
+OK  reaproveita entrada apagada
+OK  fsck
+>> 10240 10 save minusc.txt 
+   '10240 10 save minusc.txt save?\r\n'
+OK  sem espaco: diretorio ainda cheio
+>> KILL F06.TXT 
+   'KILL F06.TXT ok\r\n'
+>> 10240 10 save minusc.txt 
+   '10240 10 save minusc.txt save?\r\n'
+FALHOU nome em minusculas vira maiusculo
+>> KILL F07.TXT 
+   'KILL F07.TXT ok\r\n'
+>> 10240 5 SAVE SEMEXT 
+   '10240 5 SAVE SEMEXT ok\r\n'
+OK  nome sem extensao
+>> KILL F08.TXT 
+   'KILL F08.TXT ok\r\n'
+>> 10240 5 SAVE ABCDEFGHIJK.TXTX 
+   '10240 5 SAVE ABCDEFGHIJK.TXTX ok\r\n'
+['F00.TXT', 'F01.TXT', 'F02.TXT', 'F03.TXT', 'F04.TXT', 'NOVO.TXT', 'SEMEXT', 'ABCDEFGH.TXT', 'F09.TXT', 'F10.TXT', 'F11.TXT', 'F12.TXT', 'F13.TXT', 'F14.TXT', 'F15.TXT']
+OK  nome longo truncado em 8.3
+RESULTADO: FALHOU
+=== tb2 ===
+>> SDINIT 
+   'SDINIT ok\r\n'
+>> 10240 10 SAVE NOVO.TXT 
+   '10240 10 SAVE NOVO.TXT dir cheio'
+OK  diretorio cheio aborta
+OK  fsck
+>> KILL F05.TXT 
+   'KILL F05.TXT ok\r\n'
+>> 10240 10 SAVE NOVO.TXT 
+   '10240 10 SAVE NOVO.TXT ok\r\n'
+OK  reaproveita entrada apagada
+OK  fsck
+>> 10240 10 SAVE minusc.txt 
+   '10240 10 SAVE minusc.txt dir cheio'
+OK  sem espaco: diretorio ainda cheio
+>> KILL F06.TXT 
+   'KILL F06.TXT ok\r\n'
+>> 10240 10 SAVE minusc.txt 
+   '10240 10 SAVE minusc.txt ok\r\n'
+OK  nome em minusculas vira maiusculo
+>> KILL F07.TXT 
+   'KILL F07.TXT ok\r\n'
+>> 10240 5 SAVE SEMEXT 
+   '10240 5 SAVE SEMEXT ok\r\n'
+OK  nome sem extensao
+>> KILL F08.TXT 
+   'KILL F08.TXT ok\r\n'
+>> 10240 5 SAVE ABCDEFGHIJK.TXTX 
+   '10240 5 SAVE ABCDEFGHIJK.TXTX ok\r\n'
+['F00.TXT', 'F01.TXT', 'F02.TXT', 'F03.TXT', 'F04.TXT', 'NOVO.TXT', 'MINUSC.TXT', 'SEMEXT', 'ABCDEFGH.TXT', 'F09.TXT', 'F10.TXT', 'F11.TXT', 'F12.TXT', 'F13.TXT', 'F14.TXT', 'F15.TXT']
+OK  nome longo truncado em 8.3
+RESULTADO: PASSOU
+=== integra ===
+L 8000 '\x06\r\nRecebidos 34h blocos de 128 bytes\r\n>'
+L A000 '\x06\r\nRecebidos 30h blocos de 128 bytes\r\n>'
+L C000 '\x06\r\nRecebidos 40h blocos de 128 bytes\r\n>'
+L C000 '\x06\r\nRecebidos 1Ch blocos de 128 bytes\r\n>'
+OK  kernel gravado em 8000 pelo monitor
+OK  extensao 1 em A000
+OK  extensao 2 em C000 (por cima do BASIC)
+'B 8000\r\nIniciando programa...\r\n8051 CamelForth v1.6  18 Aug 1999\r\n'
+>> 1 2 + . '1 2 + . 3 ok\r\n'
+OK  Forth sobe com as duas extensoes
+>> SDINIT 'SDINIT ok\r\n'
+>> 12288 30 SAVE TESTE.TXT '12288 30 SAVE TESTE.TXT ok\r\n'
+OK  SAVE depois de carregar tudo pelo monitor
+>> FILES 'FILES LEIA.TXT  2 bytes\r\nTESTE.TXT  30 bytes\r\nok\r\n'
+OK  FILES mostra os dois
+>> KILL TESTE.TXT 'KILL TESTE.TXT ok\r\n'
+OK  KILL
+RESULTADO: PASSOU
+=== reg1 ===
+['I2C', 'LCD', 'LCD2']
+>> 1 2 + . 
+   '1 2 + . 3 ok\r\n'
+OK  kernel vivo
+>> .HORA 
+   '.HORA 13:45:30ok\r\n'
+OK  .HORA
+>> 4 RTCR . 
+   '4 RTCR . 25 ok\r\n'
+OK  RTCR dia
+>> 99 6 RTCW 
+   '99 6 RTCW ok\r\n'
+>> 6 RTCR . 
+   '6 RTCR . 99 ok\r\n'
+OK  RTCW/RTCR ano 99
+OK  RTCW gravou BCD 99h
+>> 0 255 RTCW 
+   '0 255 RTCW ok\r\n'
+>> 7 RTCR . 
+   '7 RTCR . 0 ok\r\n'
+>> 39 1602 LCDINIT 
+   '39 1602 LCDINIT ok\r\n'
+>> : T1 S" OLA MUTIRAO" LCDTYPE ; T1 
+   ': T1 S" OLA MUTIRAO" LCDTYPE ; T1 ok\r\n'
+>> 1 3 LCDPOS 65 LCDCHR -123 LCD. 
+   '1 3 LCDPOS 65 LCDCHR -123 LCD. ok\r\n'
+['OLA MUTIRAO     ', '   A-123        ']
+OK  LCD linha 0
+OK  LCD linha 1 (pos + numero)
+>> 13 LCDCHR 66 LCDCHR 
+   '13 LCDCHR 66 LCDCHR ok\r\n'
+OK  CR vai para a linha seguinte
+>> 12 LCDCHR 
+   '12 LCDCHR ok\r\n'
+OK  FF limpa
+>> 0 0 LCDINIT 
+   '0 0 LCDINIT LCD tipo?'
+OK  LCDINIT invalido aborta
+>> 440 200 BEEP 
+   '440 200 BEEP ok\r\n'
+f=440 medido 440.1 Hz  dur 198.8 ms  toggles 176 final 0
+OK  BEEP 440 Hz 200 ms
+>> 1000 100 BEEP 
+   '1000 100 BEEP ok\r\n'
+f=1000 medido 1003.9 Hz  dur 99.1 ms  toggles 200 final 0
+OK  BEEP 1000 Hz 100 ms
+>> 4000 50 BEEP 
+   '4000 50 BEEP ok\r\n'
+f=4000 medido 4077.8 Hz  dur 48.9 ms  toggles 400 final 0
+OK  BEEP 4000 Hz 50 ms
+>> 100 100 BEEP 
+   '100 100 BEEP ok\r\n'
+f=100 medido 99.7 Hz  dur 95.3 ms  toggles 20 final 0
+OK  BEEP 100 Hz 100 ms
+>> 30 100 BEEP 
+   '30 100 BEEP BEEP?'
+OK  BEEP fora da faixa aborta
+>> SDINIT 
+   'SDINIT ok\r\n'
+OK  SDINIT
+OK  CMD0 enviado
+>> 0 0 28672 SDREAD 
+   '0 0 28672 SDREAD ok\r\n'
+OK  SDREAD setor 0
+>> FILES 
+   'FILES T.FS  22 bytes\r\nLEIA.TXT  1500 bytes\r\nok\r\n'
+OK  FILES
+>> SLOAD T.FS 
+   'SLOAD T.FS 49 ok\r\n'
+OK  SLOAD executou o arquivo (7 SQ . = 49)
+>> SQ 5 SWAP DROP . 9 SQ . 
+   'SQ 5 SWAP DROP . 9 SQ . 5 81 ok\r\n'
+OK  palavra do arquivo ficou no dicionario
+>> SLOAD NADA.FS 
+   'SLOAD NADA.FS sem arquivo'
+OK  arquivo inexistente
+>> 5 0 28672 SDWRITE 
+   '5 0 28672 SDWRITE ok\r\n'
+OK  SDWRITE
+>> SDINIT 
+   'SDINIT ok\r\n'
+>> FILES 
+   'FILES A.FS  8 bytes\r\nok\r\n'
+OK  FAT32 SDSC FILES
+>> SLOAD A.FS 
+   'SLOAD A.FS 3 ok\r\n'
+OK  FAT32 SDSC SLOAD
+>> SDINIT 
+   'SDINIT ok\r\n'
+>> SLOAD C.FS 
+   'SLOAD C.FS 42 ok\r\n'
+OK  SLOAD com comentarios \ e ( )
+RESULTADO: PASSOU

@@ -1,0 +1,4790 @@
+                   ; ===============================================
+                   ; CamelForth for the Intel 8051
+                   ; (c) 1994,1997,1999 Bradford J. Rodriguez
+                   ;
+                   ; This program is free software; you can redistribute it and/or modify
+                   ; it under the terms of the GNU General Public License as published by
+                   ; the Free Software Foundation; either version 3 of the License, or
+                   ; (at your option) any later version.
+                   ;
+                   ; This program is distributed in the hope that it will be useful,
+                   ; but WITHOUT ANY WARRANTY; without even the implied warranty of
+                   ; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+                   ; GNU General Public License for more details.
+                   ;
+                   ; You should have received a copy of the GNU General Public License
+                   ; along with this program.  If not, see <http://www.gnu.org/licenses/>.
+                   
+                   ; Commercial inquiries should be directed to the author at
+                   ; 115 First St., #105, Collingwood, Ontario L9Y 4W3 Canada
+                   ; or via email to bj@camelforth.com
+                   ;
+                   ; ===============================================
+                   ; CAMEL51.ASM: Code Primitives
+                   ;   Source code is for the A51 assembler.
+                   ;   Forth words are documented as follows:
+                   ;x   NAME     stack -- stack    description
+                   ;   where x=C for ANS Forth Core words, X for ANS
+                   ;   Extensions, Z for internal or private words.
+                   ;
+                   ; Subroutine-Threaded Forth model for Intel 8051
+                   ; 16 bit cell, 8 bit char, 8 bit (byte) adrs unit
+                   ; split Code & Data spaces
+                   ;    8051 PC = Forth IP  Interpreter Pointer
+                   ;         SP =       RSP Return Stack Pointer low
+                   ;                    RSP high byte = 0
+                   ;         R0 =       PSP Parameter Stack Ptr low
+                   ;                    PSP high = UP
+                   ;     reg 08 = P2 =  UP  User area Pointer high
+                   ;                    (and PSP high), UP low = 0
+                   ;       DPTR =       TOS (top Param. Stack item)
+                   ;  A,B,R1-R5 =       temporaries
+                   ;                    (no W register is defined)
+                   ;      R6,R7 =       loop index
+                   ;  reg 09-7F =       return stack
+                   ; ===============================================
+                   ; REVISION HISTORY
+                   ; $Log: Camel51.asm,v $
+                   ; v1.6  18 Aug 99  Fixed FM/MOD (again).
+                   ;
+                   ; Revision 1.5  1997/05/28 23:03:52  brad
+                   ; v1.5  Added multitasker words.       28 Mar 97
+                   ;       Corrected memory map comments.
+                   ;       Fixed UM* bug.
+                   ;       Fixed FM/MOD bug, per Ed Smeda (thanks!)
+                   ;       Fixed >BODY to return Data adrs, per ANS.
+                   ;       Moved SWAP from REPEAT to WHILE, per ANS.
+                   ;    ABORT" ?ABORT now use IS" and ITYPE.
+                   ;       Fixed WORDS to ignore smudge bit.
+                   ;       Fixed IWORD to return Code address.
+                   ;       Renamed ROMDICT,RAMDICT to CODERAM,DATARAM
+                   ; v1.4  changed QUIT to type CR even    9 Nov 96
+                   ;       if STATE<>0, to support downloading.
+                   ;       Added example I/O.
+                   ; v1.3  changed PLUSLOOPSENSE to       17 Mar 96
+                   ;       PLUSLPSENSE (for some A51 assemblers)
+                   ; v1.2  fixed names of KEY? and S>D
+                   ; v1.1  bug fixes for split I & D mem  14 Mar 95
+                   ;       in COLD: changed CMOVE to I->D
+                   ;       in XISQUOTE: changed COUNT to ICOUNT
+                   ;       in LIT: uses MOVC instead of MOVX
+                   ;       in FIND:  changed NFA>LFA @ to NFA>LFA I@
+                   ;       in QUIT:  changed TYPE to ITYPE
+                   ; v1.0  alpha test version, 12 Dec 94
+                   ; ===============================================
+                   ; Forth linkage
+                   link EQU 0
+                   IMMED EQU 1  ; flag for Immediate word
+                   
+                   ; 8051 EQUATES
+                   dr2 EQU 0x02  ; r2-r5 accessed as
+                   dr3 EQU 0x03  ; direct registers;
+                   dr4 EQU 0x04  ; required for PUSH and
+                   dr5 EQU 0x05  ; POP instructions.
+                   dr6 EQU 0x06  ; Assumes register bank 0
+                   dr7 EQU 0x07  ; is selected.
+                   UP EQU 0x08
+                   
+                   ; FORTH MEMORY MAP EQUATES
+                   ; Memory map:
+                   ;   regs 8-7Fh  Return stack, 120 bytes, grows up
+                   ;   0000h       Forth kernel
+                   ;   E000h       Forth dictionary (program)
+                   ;   F000h       Forth dictionary (user RAM)
+                   ;   UAREA-100h  Task Save Area, 128 bytes
+                   ;   UAREA-80h   Terminal Input Buffer, 128 bytes
+                   ;   UAREA=FE00h User area, 128 bytes
+                   ;   UAREA+80h   Parameter stack, 128B, grows down
+                   ;   UAREA+100h  HOLD area, 40 bytes, grows down
+                   ;   UAREA+128h  PAD buffer, 88 bytes
+                   ;   UAREA+180h  Leave stack, 128 bytes, grows up
+                   ; See also the definitions of U0, S0, and R0
+                   ; in the "system variables & constants" area.
+                   ; A task w/o terminal input requires 200h bytes.
+                   ; Double all except TIB and PAD for 32-bit CPUs.
+                   
+                   ; Initial RAM & ROM pointers for CamelForth.
+                   ; --- PORTE PLACA MUTIRAO 8031/S52 (Tabajara Labs, v1.01) ---
+                   ; Kernel no slot 0 da EEPROM (8000h-9FFFh).  RAM 0000-7FFF vista como codigo
+                   ; e dado (via U5); dicionario de codigo em 2000h, dados em 6000h.
+                   ; Area do usuario em 7B00h (TIB 7A80, pilha 7B80, PAD 7C28, leave 7C80-7CFF);
+                   ; 7D00-7FFF e' reservada ao monitor/SD.
+                   coderam EQU 0x02000  ; where new code goes
+                   dataram EQU 0x06000  ; where data goes
+                   UPHI EQU 0x7B  ; Uarea at 7B00 hex
+                   
+                   ; RESET AND INTERRUPT VECTORS ===================
+                   ORG 0x8000  ; slot 0 da EEPROM (o monitor entra aqui com B 8000)
+8000  028003       ljmp reset
+                   ;         ljmp ie0
+                   ; ie0:    reti
+                   ;         .skip 4
+                   ;         ljmp clock ; ljmp tf0
+                   ; tf0:    reti
+                   ;         .skip 4
+                   ;         ljmp ie1
+                   ; ie1:    reti
+                   ;         .skip 4
+                   ;         ljmp tf1
+                   ; tf1:    reti
+                   ;         .skip 4
+                   ;         ljmp riti
+                   ; riti:   reti
+                   ;         .skip 4
+                   ;         ljmp tf2
+                   ; tf2:    reti
+                   ;
+8003  75A800       reset: mov ie,#0  ; disable all irpts
+8006  758700       mov pcon,#0  ; T1 baudrate not doubled
+8009  758920       mov tmod,#0x20  ; T1 mode 2, T0 mode 0
+800C  758DFD       mov th1,#0xfd  ; 9600 baud @ 11.0592 MHz
+800F  D28E         setb tcon.6  ; enable timer 1
+8011  759852       mov scon,#0x52  ; UART mode 1 (8-bit)
+                   
+8014  75087B       mov UP,#UPHI
+8017  8508A0       mov p2,UP  ; user area at FE00,
+801A  78FF         mov r0,#0xff  ; param stack at FEFF
+801C  758108       mov sp,#0x8  ; ret stack at bottom
+801F  029752       ljmp COLD  ; enter Forth interpreter
+                   
+                   ; SERIAL I/O ====================================
+                   ;C EMIT     c --      output character to console
+8022  0000         DB LOW(link), HIGH(link)
+                   link SET $+1
+8024  0004454D..   DB 0,4,'EMIT'
+802A  3099FD       EMIT: jnb scon.1,EMIT  ; await Tx interrupt flag (hardware real: obrigatorio)
+802D  C299         clr scon.1  ; clear flag
+802F  858299       mov sbuf,dpl  ; output TOS char to UART
+8032  213D         ajmp poptos  ; pop new TOS
+                   
+                   ;C KEY      -- c      get character from keyboard
+8034  2580         DB LOW(link), HIGH(link)
+                   link SET $+1
+8036  00034B45..   DB 0,3,'KEY'
+803B  3098FD       KEY: jnb scon.0,KEY  ; await Rx interrupt flag (hardware real: obrigatorio)
+803E  C298         clr scon.0
+                   ; dec r0          ; push old TOS
+                   ; mov a,dph
+                   ; movx @r0,a
+                   ; dec r0
+                   ; mov a,dpl
+                   ; movx @r0,a
+                   ; mov dpl,sbuf    ; get new char in TOS
+                   ; mov dph,#0
+                   
+8040  311D         acall   DUP
+8042  859982       mov dpl,sbuf  ; get new char in TOS
+8045  758300       mov dph,#0
+8048  22           ret
+                   
+                   ;X KEY?      -- f      return true if char waiting
+8049  3780         DB LOW(link), HIGH(link)
+                   link SET $+1
+804B  00044B45..   DB 0,4,'KEY?'
+8051  18           QUERYKEY: dec r0  ; push old TOS
+8052  E583         mov a,dph
+8054  F2           movx @r0,a
+8055  18           dec r0
+8056  E582         mov a,dpl
+8058  F2           movx @r0,a
+8059  E598         mov a,scon  ; get rx flag in carry
+805B  13           rrc a
+805C  810A         ajmp cyprop  ; propagate that thru TOS
+                   
+                   ; INTERPRETER LOGIC =============================
+                   
+                   ; NEXT and ENTER are not needed for Subroutine
+                   ; Threading. EXIT may be used in high level code.
+                   
+                   ;C EXIT     --            exit a colon definition
+805E  4C80         DB LOW(link), HIGH(link)
+                   link SET $+1
+8060  00044558..   DB 0,4,'EXIT'
+8066  1581         EXIT: dec sp  ; discard ret adrs in caller
+8068  1581         dec sp
+806A  22           ret  ; return to caller's caller
+                   
+                   ;Z LIT      -- x    fetch inline literal to stack
+806B  6180         DB LOW(link), HIGH(link)
+                   link SET $+1
+806D  00034C49..   DB 0,3,'LIT'
+8072  18           LIT: dec r0  ; push old TOS
+8073  E583         mov a,dph
+8075  F2           movx @r0,a
+8076  18           dec r0
+8077  E582         mov a,dpl
+8079  F2           movx @r0,a
+807A  D083         pop dph  ; get return address
+807C  D082         pop dpl
+807E  E4           clr a
+807F  93           movc a,@a+dptr  ; get literal low byte
+8080  A3           inc dptr
+8081  FA           mov r2,a
+8082  E4           clr a
+8083  93           movc a,@a+dptr  ; get literal high byte
+8084  A3           inc dptr
+8085  C082         push dpl  ; restore updated ret adr
+8087  C083         push dph
+8089  F583         mov dph,a  ; put literal in TOS
+808B  8A82         mov dpl,r2
+808D  22           ret
+                   
+                   ;C EXECUTE  i*x xt -- j*x      execute Forth word
+                   ;C                             at 'xt'
+808E  6E80         DB LOW(link), HIGH(link)
+                   link SET $+1
+8090  00074558..   DB 0,7,'EXECUTE'
+8099  C082         EXECUTE: push dpl  ; push addr onto r.stack,
+809B  C083         push dph  ; then pop new TOS->DPTR
+                   ; 'ret' in poptos will then execute
+                   ; desired word; its 'ret' will return to
+                   ; EXECUTE's caller.
+809D  213D         ajmp poptos
+                   
+                   ; DEFINING WORDS ================================
+                   
+                   ;C VARIABLE --            define a Forth VARIABLE
+                   ;   CREATE CELL ALLOT ;
+                   ; Action of ROMable variable is that of CONSTANT;
+                   ; the constant holds the RAM address.
+809F  9180         DB LOW(link), HIGH(link)
+                   link SET $+1
+80A1  00085641..   DB 0,8,'VARIABLE'
+80AB  12939D       VARIABLE: lcall CREATE
+80AE  F158         acall CELL
+80B0  028EFB       ljmp ALLOT
+                   
+                   ;C CONSTANT --            define a Forth constant
+                   ;   CREATE CELL NEGATE IALLOT  I,   Harvard model
+                   ;   DOES> (machine code fragment)
+                   ; Note that the constant is stored in Code space.
+80B3  A280         DB LOW(link), HIGH(link)
+                   link SET $+1
+80B5  0008434F..   DB 0,8,'CONSTANT'
+80BF  12939D       CONSTANT: lcall CREATE
+80C2  128758       lcall CELL
+80C5  128341       lcall NEGATE
+80C8  128F3C       lcall IALLOT
+80CB  128F47       lcall ICOMMA
+80CE  1293DF       lcall XDOES
+                   ; DOCON, code action of CONSTANT,
+                   ; entered by CALL DOCON
+                   docon:  ; -- x         exec action of constant
+                   dovar:  ; -- a-addr    exec action of ROMable var
+                   docreate:  ; -- a-addr  exec action of Harv.CREATE
+80D1  18           dec r0  ; push old TOS
+80D2  E583         mov a,dph
+80D4  F2           movx @r0,a
+80D5  18           dec r0
+80D6  E582         mov a,dpl
+80D8  F2           movx @r0,a
+80D9  D083         pop dph  ; get addr of param field
+80DB  D082         pop dpl  ;     (in Code memory!)
+80DD  418D         ajmp IFETCH  ; go fetch its contents
+                   
+                   ;Z USER     n --         define user variable 'n'
+                   ;   CONSTANT DOES> (machine code fragment)
+                   ; Note that this version allows a full 16-bit
+                   ; offset from the user pointer.
+80DF  B680         DB LOW(link), HIGH(link)
+                   link SET $+1
+80E1  00045553..   DB 0,4,'USER'
+80E7  11BF         USER: acall CONSTANT
+80E9  1293DF       lcall XDOES
+                   ; DOUSER, code action of USER,
+                   ; entered by CALL DOUSER
+80EC  311D         douser: acall pushtos  ; push old TOS
+80EE  D083         pop dph  ; get addr of param field
+80F0  D082         pop dpl  ;     (in Code memory!)
+80F2  518D         acall IFETCH  ; go fetch its contents
+80F4  2508         add a,UP  ; add UP:00 to offset
+80F6  F583         mov dph,a  ; NB. IFETCH leaves A=DPH
+80F8  22           ret
+                   
+                   ; DOCREATE's action is for a table in RAM.
+                   ; DOROM is the code action for a table in ROM;
+                   ; it returns the address of the parameter field.
+                   ; Entered by CALL DOROM
+80F9  311D         dorom: acall pushtos  ; push old TOS
+80FB  D083         pop dph  ; param field adrs -> TOS
+80FD  D082         pop dpl
+80FF  22           ret
+                   
+                   ; DODOES, code action of DOES> clause
+                   ; (internal code fragment, not a Forth word)
+                   ; entered by       LCALL fragment
+                   ;                  address of data
+                   ;                       ...
+                   ;        fragment: LCALL DODOES
+                   ;                  high-level thread
+                   ; Enters high-level thread with address of
+                   ; data on top of stack.  HARVARD MODEL: the data
+                   ; (in Data space) does NOT follow LCALL fragment
+                   ; (in Code space); instead, the address of the
+                   ; data is appended after LCALL fragment.
+                   dodoes:  ; -- a-addr     support routine for DOES>
+8100  18           dec r0  ; push old TOS
+8101  E583         mov a,dph
+8103  F2           movx @r0,a
+8104  18           dec r0
+8105  E582         mov a,dpl
+8107  F2           movx @r0,a
+8108  D005         pop dr5  ; addr of DOES> clause
+810A  D004         pop dr4  ;   Forth code
+810C  D083         pop dph  ; addr of defined word's
+810E  D082         pop dpl  ;   Param. field
+8110  C004         push dr4  ; restore Forth code addr
+8112  C005         push dr5
+8114  418D         ajmp IFETCH  ; fetch adrs from P.field
+                   ;  & go do the DOES> code
+                   
+                   ; STACK OPERATIONS ==============================
+                   
+                   ;C DUP      x -- x x       duplicate top of stack
+8116  E280         DB LOW(link), HIGH(link)
+                   link SET $+1
+8118  00034455..   DB 0,3,'DUP'
+                   DUP:
+811D  18           pushtos: dec r0  ; push hi byte of TOS
+811E  E583         mov a,dph
+8120  F2           movx @r0,a
+8121  18           dec r0  ; push lo byte of TOS
+8122  E582         mov a,dpl
+8124  F2           movx @r0,a
+8125  22           ret
+                   
+                   ;C ?DUP     x -- 0 | x x           DUP if nonzero
+8126  1981         DB LOW(link), HIGH(link)
+                   link SET $+1
+8128  00043F44..   DB 0,4,'?DUP'
+812E  E583         QDUP: mov a,dph
+8130  4582         orl a,dpl
+8132  70E9         jnz pushtos
+8134  22           ret
+                   
+                   ;C DROP     x --                drop top of stack
+8135  2981         DB LOW(link), HIGH(link)
+                   link SET $+1
+8137  00044452..   DB 0,4,'DROP'
+                   DROP:
+813D  E2           poptos: movx a,@r0  ; pop lo byte -> TOS
+813E  F582         mov dpl,a
+8140  08           inc r0
+8141  E2           movx a,@r0  ; pop hi byte -> TOS
+8142  F583         mov dph,a
+8144  08           inc r0
+8145  22           ret
+                   
+                   ;C SWAP     x1 x2 -- x2 x1     swap top two items
+8146  3881         DB LOW(link), HIGH(link)
+                   link SET $+1
+8148  00045357..   DB 0,4,'SWAP'
+                   ;; SWOP:   movx a,@r0      ; pop lo byte -> X
+                   ;;         mov r2,a
+                   ;;         inc r0
+                   ;;         movx a,@r0      ; pop hi byte -> X
+                   ;;         mov r3,a
+                   ;;         ; inc r0
+                   ;;         ; dec r0        ; push hi byte of TOS
+                   SWOP:
+814E  E2           movx a,@r0
+814F  C582         xch a,dpl
+8151  F2           movx @r0,a
+8152  08           inc r0
+8153  E2           movx a,@r0
+8154  C583         xch a,dph
+8156  F2           movx @r0,a
+8157  18           dec r0
+8158  22           ret
+8159  E583         halfover: mov a,dph
+815B  F2           movx @r0,a
+815C  18           dec r0  ; push lo byte of TOS
+815D  E582         mov a,dpl
+815F  F2           movx @r0,a
+8160  8B83         mov dph,r3  ; old 2nd item -> TOS
+8162  8A82         mov dpl,r2
+8164  22           ret
+                   
+                   ;C OVER     x1 x2 -- x1 x2 x1   per stack diagram
+8165  4981         DB LOW(link), HIGH(link)
+                   link SET $+1
+8167  00044F56..   DB 0,4,'OVER'
+                   OVER:
+                   ; movx a,@r0      ; pop lo byte -> X
+                   ; mov r2,a
+                   ; inc r0
+                   ; movx a,@r0      ; pop hi byte -> X
+                   ; mov r3,a
+                   ; dec r0          ; restore stack pointer
+                   ; dec r0          ; predecrement for 'halfover'
+                   ; sjmp halfover   ; push TOS, then copy X to TOS
+816D  E2           movx a,@r0  ; r2:r3 is x1
+816E  FB           mov r3,a
+816F  08           inc r0
+8170  E2           movx a,@r0
+8171  FA           mov r2,a
+8172  18           dec r0
+                   
+8173  18           dec r0  ; push hi byte of TOS
+8174  E583         mov a,dph
+8176  F2           movx @r0,a
+8177  18           dec r0  ; push lo byte of TOS
+8178  E582         mov a,dpl
+817A  F2           movx @r0,a
+                   
+817B  8A83         mov dph,r2
+817D  8B82         mov dpl,r3
+817F  22           ret
+                   
+                   ;C ROT     x1 x2 x3 -- x2 x3 x1 per stack diagram
+8180  6881         DB LOW(link), HIGH(link)
+                   link SET $+1
+8182  0003524F..   DB 0,3,'ROT'
+                   ROT:  ; x3 is in TOS
+8187  E2           movx a,@r0  ; pop x2 -> r5:r4
+8188  FC           mov r4,a
+8189  08           inc r0
+818A  E2           movx a,@r0
+818B  FD           mov r5,a
+818C  08           inc r0
+818D  E2           movx a,@r0  ; pop x1 -> r3:r2
+818E  FA           mov r2,a
+818F  08           inc r0
+8190  E2           movx a,@r0
+8191  FB           mov r3,a
+                   ; inc r0
+                   ; dec r0        ; push x2
+8192  ED           mov a,r5
+8193  F2           movx @r0,a
+8194  18           dec r0
+8195  EC           mov a,r4
+8196  F2           movx @r0,a
+8197  18           dec r0  ; predecr. for 'halfover'
+8198  80BF         sjmp halfover  ; push x3 (TOS), then
+                   ;    copy x1 to TOS
+                   
+                   ;C >R       x --   R: -- x   push to return stack
+819A  8381         DB LOW(link), HIGH(link)
+                   link SET $+1
+819C  00023E52     DB 0,2,'>R'
+81A0  D003         TOR: pop dr3  ; save ret addr in r3:r2
+81A2  D002         pop dr2
+81A4  C082         push dpl  ; push lo byte*
+81A6  C083         push dph  ; push hi byte*
+81A8  C002         push dr2  ; restore ret addr
+81AA  C003         push dr3
+81AC  808F         sjmp poptos  ; pop new TOS
+                   ;* NB. stored lo:hi in regs because SP increments
+                   
+                   ;C R>       -- x   R: x --  pop from return stack
+81AE  9D81         DB LOW(link), HIGH(link)
+                   link SET $+1
+81B0  0002523E     DB 0,2,'R>'
+81B4  18           RFROM: dec r0  ; push old TOS
+81B5  E583         mov a,dph
+81B7  F2           movx @r0,a
+81B8  18           dec r0
+81B9  E582         mov a,dpl
+81BB  F2           movx @r0,a
+81BC  D003         pop dr3  ; save ret addr in r3:r2
+81BE  D002         pop dr2
+81C0  D083         pop dph  ; pop hi byte
+81C2  D082         pop dpl  ; pop lo byte
+81C4  C002         push dr2  ; restore return address
+81C6  C003         push dr3
+81C8  22           ret
+                   
+                   ;C R@       -- x  R: x -- x  fetch from rtn stack
+81C9  B181         DB LOW(link), HIGH(link)
+                   link SET $+1
+81CB  00025240     DB 0,2,'R@'
+81CF  18           RFETCH: dec r0  ; push old TOS
+81D0  E583         mov a,dph
+81D2  F2           movx @r0,a
+81D3  18           dec r0
+81D4  E582         mov a,dpl
+81D6  F2           movx @r0,a
+81D7  A981         mov r1,sp  ; get copy of SP
+81D9  19           dec r1  ; skip return address
+81DA  19           dec r1
+81DB  8783         mov dph,@r1  ; fetch 2nd return stack item
+81DD  19           dec r1
+81DE  8782         mov dpl,@r1
+81E0  22           ret
+                   
+                   ;Z SP@      -- a-addr      get data stack pointer
+81E1  CC81         DB LOW(link), HIGH(link)
+                   link SET $+1
+81E3  00035350..   DB 0,3,'SP@'
+81E8  18           SPFETCH: dec r0  ; push old TOS
+81E9  E583         mov a,dph
+81EB  F2           movx @r0,a
+81EC  18           dec r0
+81ED  E582         mov a,dpl
+81EF  F2           movx @r0,a
+81F0  850883       mov dph,UP  ; 16-bit pointer P2:R0
+81F3  8882         mov dpl,r0
+81F5  22           ret
+                   
+                   ;Z SP!      a-addr --      set data stack pointer
+                   ; Note: only the low 8 bits are affected!
+81F6  E481         DB LOW(link), HIGH(link)
+                   link SET $+1
+81F8  00035350..   DB 0,3,'SP!'
+81FD  A882         SPSTORE: mov r0,dpl  ; set stack pointer
+81FF  213D         ajmp poptos  ; get new TOS
+                   
+                   ;Z RP@      -- a-addr    get return stack pointer
+8201  F981         DB LOW(link), HIGH(link)
+                   link SET $+1
+8203  00035250..   DB 0,3,'RP@'
+8208  18           RPFETCH: dec r0  ; push old TOS
+8209  E583         mov a,dph
+820B  F2           movx @r0,a
+820C  18           dec r0
+820D  E582         mov a,dpl
+820F  F2           movx @r0,a
+8210  758300       mov dph,#0  ; 16-bit pointer 00:SP
+8213  858182       mov dpl,sp
+8216  22           ret
+                   
+                   ;Z RP!      a-addr --    set return stack pointer
+                   ; Note: only the low 8 bits are significant!
+8217  0482         DB LOW(link), HIGH(link)
+                   link SET $+1
+8219  00035250..   DB 0,3,'RP!'
+821E  D003         RPSTORE: pop dr3  ; save ret addr in r3:r2
+8220  D002         pop dr2
+8222  858281       mov sp,dpl  ; set new stack pointer
+8225  C002         push dr2  ; restore ret addr
+8227  C003         push dr3
+8229  213D         ajmp poptos  ; get new TOS
+                   
+                   ;X NIP    x1 x2 -- x2           per stack diagram
+822B  1A82         DB LOW(link), HIGH(link)
+                   link SET $+1
+822D  00034E49..   DB 0,3,'NIP'
+8232  08           NIP: inc r0
+8233  08           inc r0
+8234  22           ret
+                   
+                   ;X TUCK   x1 x2 -- x2 x1 x2     per stack diagram
+8235  2E82         DB LOW(link), HIGH(link)
+                   link SET $+1
+8237  00045455..   DB 0,4,'TUCK'
+823D  314E         TUCK: acall SWOP
+823F  216D         ajmp OVER
+                   
+                   ; MEMORY OPERATIONS =============================
+                   
+                   ;C !        x a-addr --    store cell in Data mem
+                   ; Byte order is lo,hi.
+8241  3882         DB LOW(link), HIGH(link)
+                   link SET $+1
+8243  000121       DB 0,1,'!'
+8246  E2           STORE: movx a,@r0  ; low byte of X
+8247  08           inc r0
+8248  F0           movx @dptr,a
+8249  A3           inc dptr
+824A  E2           movx a,@r0  ; high byte of X
+824B  08           inc r0
+824C  F0           movx @dptr,a
+824D  213D         ajmp poptos  ; pop new TOS
+                   
+                   ;C C!       c c-addr --    store char in Data mem
+824F  4482         DB LOW(link), HIGH(link)
+                   link SET $+1
+8251  00024321     DB 0,2,'C!'
+8255  E2           CSTORE: movx a,@r0  ; low byte is char
+8256  08           inc r0
+8257  F0           movx @dptr,a
+8258  08           inc r0  ; skip high byte
+8259  213D         ajmp poptos  ; pop new TOS
+                   
+                   ;C @        a-addr -- x  fetch cell from Data mem
+                   ; Byte order is lo,hi.
+825B  5282         DB LOW(link), HIGH(link)
+                   link SET $+1
+825D  000140       DB 0,1,'@'
+8260  E0           FETCH: movx a,@dptr  ; low byte
+8261  FA           mov r2,a  ; ..temporary stash
+8262  A3           inc dptr
+8263  E0           movx a,@dptr  ; high byte
+8264  8A82         mov dpl,r2  ; copy to TOS (DPTR)
+8266  F583         mov dph,a
+8268  22           ret
+                   
+                   ;C C@       c-addr -- c  fetch char from Data mem
+8269  5E82         DB LOW(link), HIGH(link)
+                   link SET $+1
+826B  00024340     DB 0,2,'C@'
+826F  E0           CFETCH: movx a,@dptr
+8270  F582         mov dpl,a
+8272  758300       mov dph,#0
+8275  22           ret
+                   
+                   ;C I!       x a-addr --    store cell in Code mem
+                   ; On 8051, the only way to store to Code memory
+                   ; is to have it also appear in Data space.
+                   ; So, I! is identical to !, and IC! to C!.
+8276  6C82         DB LOW(link), HIGH(link)
+                   link SET $+1
+8278  00024921     DB 0,2,'I!'
+827C  80C8         ISTORE: sjmp STORE
+                   
+                   ;C IC!      c c-addr --    store char in Code mem
+827E  7982         DB LOW(link), HIGH(link)
+                   link SET $+1
+8280  00034943..   DB 0,3,'IC!'
+8285  80CE         ICSTORE: sjmp CSTORE
+                   
+                   ;Z I@       a-addr -- x  fetch cell from Code mem
+                   ; Byte order is lo,hi.
+8287  8182         DB LOW(link), HIGH(link)
+                   link SET $+1
+8289  00024940     DB 0,2,'I@'
+828D  E4           IFETCH: clr a
+828E  93           movc a,@a+dptr  ; low byte
+828F  FA           mov r2,a  ; ..temporary stash
+8290  7401         mov a,#1
+8292  93           movc a,@a+dptr  ; high byte
+8293  8A82         mov dpl,r2  ; copy to TOS (DPTR)
+8295  F583         mov dph,a
+8297  22           ret
+                   ; Note! USER expects IFETCH to leave A=DPH!
+                   
+                   ;Z IC@      a-addr -- x  fetch char from Code mem
+8298  8A82         DB LOW(link), HIGH(link)
+                   link SET $+1
+829A  00024943..   DB 0,2,'IC@'
+829F  E4           ICFETCH: clr a
+82A0  93           movc a,@a+dptr  ; low byte
+82A1  F582         mov dpl,a
+82A3  758300       mov dph,#0
+82A6  22           ret
+                   
+                   ; ARITHMETIC AND LOGICAL OPERATIONS =============
+                   
+                   ;C +        n1/u1 n2/u2 -- n3/u3        add n1+n2
+82A7  9B82         DB LOW(link), HIGH(link)
+                   link SET $+1
+82A9  00012B       DB 0,1,'+'
+82AC  E2           PLUS: movx a,@r0  ; low byte
+82AD  08           inc r0
+82AE  2582         add a,dpl
+82B0  F582         mov dpl,a
+82B2  E2           movx a,@r0  ; high byte
+82B3  08           inc r0
+82B4  3583         addc a,dph
+82B6  F583         mov dph,a
+82B8  22           ret
+                   
+                   ;Z M+       d n -- d         add single to double
+82B9  AA82         DB LOW(link), HIGH(link)
+                   link SET $+1
+82BB  00024D2B     DB 0,2,'M+'
+82BF  E2           MPLUS: movx a,@r0  ; pop d.high -> r3:r2
+82C0  FA           mov r2,a
+82C1  08           inc r0
+82C2  E2           movx a,@r0
+82C3  FB           mov r3,a
+82C4  08           inc r0
+82C5  E2           movx a,@r0  ; d.low, low byte
+82C6  2582         add a,dpl
+82C8  F2           movx @r0,a
+82C9  08           inc r0
+82CA  E2           movx a,@r0  ; d.low, high byte
+82CB  3583         addc a,dph
+82CD  F2           movx @r0,a
+82CE  18           dec r0
+82CF  E4           clr a
+82D0  3A           addc a,r2  ; d.high, low byte
+82D1  F582         mov dpl,a
+82D3  E4           clr a
+82D4  3B           addc a,r3  ; d.high, high byte
+82D5  F583         mov dph,a
+82D7  22           ret
+                   
+                   ;C -        n1/u1 n2/u2 -- n3/u3   subtract n1-n2
+82D8  BC82         DB LOW(link), HIGH(link)
+                   link SET $+1
+82DA  00012D       DB 0,1,'-'
+82DD  E2           MINUS: movx a,@r0  ; low byte
+82DE  08           inc r0
+82DF  C3           clr c
+82E0  9582         subb a,dpl
+82E2  F582         mov dpl,a
+82E4  E2           movx a,@r0  ; high byte
+82E5  08           inc r0
+82E6  9583         subb a,dph
+82E8  F583         mov dph,a
+82EA  22           ret
+                   
+                   ;C AND      x1 x2 -- x3               logical AND
+82EB  DB82         DB LOW(link), HIGH(link)
+                   link SET $+1
+82ED  0003414E..   DB 0,3,'AND'
+82F2  E2           AND: movx a,@r0  ; low byte
+82F3  08           inc r0
+82F4  5582         anl a,dpl
+82F6  F582         mov dpl,a
+82F8  E2           movx a,@r0  ; high byte
+82F9  08           inc r0
+82FA  5583         anl a,dph
+82FC  F583         mov dph,a
+82FE  22           ret
+                   
+                   ;C OR       x1 x2 -- x3                logical OR
+82FF  EE82         DB LOW(link), HIGH(link)
+                   link SET $+1
+8301  00024F52     DB 0,2,'OR'
+8305  E2           OR: movx a,@r0  ; low byte
+8306  08           inc r0
+8307  4582         orl a,dpl
+8309  F582         mov dpl,a
+830B  E2           movx a,@r0  ; high byte
+830C  08           inc r0
+830D  4583         orl a,dph
+830F  F583         mov dph,a
+8311  22           ret
+                   
+                   ;C XOR      x1 x2 -- x3               logical XOR
+8312  0283         DB LOW(link), HIGH(link)
+                   link SET $+1
+8314  0003584F..   DB 0,3,'XOR'
+8319  E2           XOR: movx a,@r0  ; low byte
+831A  08           inc r0
+831B  6582         xrl a,dpl
+831D  F582         mov dpl,a
+831F  E2           movx a,@r0  ; high byte
+8320  08           inc r0
+8321  6583         xrl a,dph
+8323  F583         mov dph,a
+8325  22           ret
+                   
+                   ;C INVERT   x1 -- x2            bitwise inversion
+8326  1583         DB LOW(link), HIGH(link)
+                   link SET $+1
+8328  0006494E..   DB 0,6,'INVERT'
+8330  6382FF       INVERT: xrl dpl,#0xff
+8333  6383FF       xrl dph,#0xff
+8336  22           ret
+                   
+                   ;C NEGATE   x1 -- x2             two's complement
+8337  2983         DB LOW(link), HIGH(link)
+                   link SET $+1
+8339  00064E45..   DB 0,6,'NEGATE'
+8341  6382FF       NEGATE: xrl dpl,#0xff
+8344  6383FF       xrl dph,#0xff
+8347  A3           inc dptr
+8348  22           ret
+                   
+                   ;C 1+       n1/u1 -- n2/u2           add 1 to TOS
+8349  3A83         DB LOW(link), HIGH(link)
+                   link SET $+1
+834B  0002312B     DB 0,2,'1+'
+834F  A3           ONEPLUS: inc dptr
+8350  22           ret
+                   
+                   ;C 1-       n1/u1 -- n2/u2    subtract 1 from TOS
+8351  4C83         DB LOW(link), HIGH(link)
+                   link SET $+1
+8353  0002312D     DB 0,2,'1-'
+8357  E582         ONEMINUS: mov a,dpl
+8359  7002         jnz dphok
+835B  1583         dec dph  ; if dpl=0, decr. affects dph
+835D  1582         dphok: dec dpl
+835F  22           ret
+                   
+                   ;Z ><       x1 -- x2        swap bytes (not ANSI)
+8360  5483         DB LOW(link), HIGH(link)
+                   link SET $+1
+8362  00023E3C     DB 0,2,'><'
+8366  E582         swapbytes: mov a,dpl
+8368  858382       mov dpl,dph
+836B  F583         mov dph,a
+836D  22           ret
+                   
+                   ;C 2*       x1 -- x2        arithmetic left shift
+836E  6383         DB LOW(link), HIGH(link)
+                   link SET $+1
+8370  0002322A     DB 0,2,'2*'
+8374  E582         TWOSTAR: mov a,dpl  ; lo byte, left shift
+8376  2582         add a,dpl
+8378  F582         mov dpl,a
+837A  E583         mov a,dph  ; hi byte, left rot w/cy
+837C  33           rlc a
+837D  F583         mov dph,a
+837F  22           ret
+                   
+                   ;C 2/       x1 -- x2       arithmetic right shift
+8380  7183         DB LOW(link), HIGH(link)
+                   link SET $+1
+8382  0002322F     DB 0,2,'2/'
+8386  E583         TWOSLASH: mov a,dph  ; get msb of TOS into cy
+8388  33           rlc a
+8389  E583         mov a,dph  ; high byte, right rotate
+838B  13           rrc a
+838C  F583         mov dph,a
+838E  E582         mov a,dpl  ; low byte, right rotate
+8390  13           rrc a
+8391  F582         mov dpl,a
+8393  22           ret
+                   
+                   ;C LSHIFT   x1 u -- x2         logical left shift
+8394  8383         DB LOW(link), HIGH(link)
+                   link SET $+1
+8396  00064C53..   DB 0,6,'LSHIFT'
+839E  AC82         LSHIFT: mov r4,dpl  ; r4 = loop counter
+83A0  E2           movx a,@r0  ; pop x1 -> DPTR
+83A1  F582         mov dpl,a
+83A3  08           inc r0
+83A4  E2           movx a,@r0
+83A5  F583         mov dph,a
+83A7  08           inc r0
+83A8  0C           inc r4  ; test for r4=0 case
+83A9  800B         sjmp lshtest
+83AB  E582         lshloop: mov a,dpl  ; shift left
+83AD  2582         add a,dpl
+83AF  F582         mov dpl,a
+83B1  E583         mov a,dph
+83B3  33           rlc a
+83B4  F583         mov dph,a
+83B6  DCF3         lshtest: djnz r4,lshloop
+83B8  22           ret
+                   
+                   ;C RSHIFT   x1 u -- x2        logical right shift
+83B9  9783         DB LOW(link), HIGH(link)
+                   link SET $+1
+83BB  00065253..   DB 0,6,'RSHIFT'
+83C3  AC82         RSHIFT: mov r4,dpl  ; r4 = loop counter
+83C5  E2           movx a,@r0  ; pop x1 -> DPTR
+83C6  F582         mov dpl,a
+83C8  08           inc r0
+83C9  E2           movx a,@r0
+83CA  F583         mov dph,a
+83CC  08           inc r0
+83CD  0C           inc r4  ; test for r4=0 case
+83CE  800B         sjmp rshtest
+83D0  C3           rshloop: clr c  ; clear carry
+83D1  E583         mov a,dph  ; shift right
+83D3  13           rrc a
+83D4  F583         mov dph,a
+83D6  E582         mov a,dpl
+83D8  13           rrc a
+83D9  F582         mov dpl,a
+83DB  DCF3         rshtest: djnz r4,rshloop
+83DD  22           ret
+                   
+                   ;C +!       n/u a-addr --    add cell to Data mem
+83DE  BC83         DB LOW(link), HIGH(link)
+                   link SET $+1
+83E0  00022B21     DB 0,2,'+!'
+83E4  E2           PLUSSTORE: movx a,@r0  ; low byte of n
+83E5  08           inc r0
+83E6  FA           mov r2,a
+83E7  E0           movx a,@dptr  ; low byte of memory
+83E8  2A           add a,r2
+83E9  F0           movx @dptr,a
+83EA  A3           inc dptr
+83EB  E2           movx a,@r0  ; high byte of n
+83EC  08           inc r0
+83ED  FA           mov r2,a
+83EE  E0           movx a,@dptr  ; high byte of memory
+83EF  3A           addc a,r2
+83F0  F0           movx @dptr,a
+83F1  213D         ajmp poptos  ; pop new TOS
+                   
+                   ; COMPARISON OPERATIONS =========================
+                   
+                   ;X <>     x1 x2 -- flag            test not equal
+83F3  E183         DB LOW(link), HIGH(link)
+                   link SET $+1
+83F5  00023C3E     DB 0,2,'<>'
+83F9  9121         NOTEQUAL: acall EQUAL
+83FB  8006         sjmp ZEROEQUAL
+                   
+                   ;C 0=       n/u -- flag      return true if TOS=0
+83FD  F683         DB LOW(link), HIGH(link)
+                   link SET $+1
+83FF  0002303D     DB 0,2,'0='
+8403  E583         ZEROEQUAL: mov a,dph
+8405  4582         zequ1: orl a,dpl  ; A = z or nz, per DPTR
+8407  C3           clr c
+8408  9401         subb a,#1  ; cy set if A was 0
+840A  95E0         cyprop: subb a,acc  ; -1 if A was 0, else 0
+840C  F583         mov dph,a
+840E  F582         mov dpl,a
+8410  22           ret  ; NB! A=0 iff TOS=0
+                   
+                   ;C 0<       n -- flag        true if TOS negative
+8411  0084         DB LOW(link), HIGH(link)
+                   link SET $+1
+8413  0002303C     DB 0,2,'0<'
+8417  E583         ZEROLESS: mov a,dph
+8419  33           rlc a  ; cy set if A negative
+841A  80EE         sjmp cyprop  ; propagate cy thru TOS
+                   
+                   ;C =        x1 x2 -- flag              test x1=x2
+841C  1484         DB LOW(link), HIGH(link)
+                   link SET $+1
+841E  00013D       DB 0,1,'='
+8421  51DD         EQUAL: acall MINUS  ; x1-x2 in TOS, A=DPH
+8423  80E0         sjmp zequ1
+                   
+                   ;C <        n1 n2 -- flag      test n1<n2, signed
+8425  1F84         DB LOW(link), HIGH(link)
+                   link SET $+1
+8427  00013C       DB 0,1,'<'
+842A  51DD         LESS: acall MINUS  ; n1-n2 in TOS, A=DPH,
+                   ; CY and OV valid
+                   ; if result negative (MSB=1) & not OV, n1<n2
+                   ; neg. & OV => n1 +ve, n2 -ve, result -ve, n1>n2
+                   ; if result positive (MSB=0) & not OV, n1>=n2
+                   ; pos. & OV => n1 -ve, n2 +ve, result +ve, n1<n2
+                   ; thus OV reverses the sense of the sign bit
+842C  30D201       jnb psw.2,msbok  ; jump if overflow clear
+842F  F4           cpl a  ; OV set: invert msb
+8430  33           msbok: rlc a  ; put msb (sign) in cy
+8431  80D7         sjmp cyprop  ; & propagate thru TOS
+                   
+                   ;C >        n1 n2 -- flag      test n1>n2, signed
+8433  2884         DB LOW(link), HIGH(link)
+                   link SET $+1
+8435  00013E       DB 0,1,'>'
+8438  314E         GREATER: acall SWOP
+843A  80EE         sjmp LESS
+                   
+                   
+                   ;C U<       u1 u2 -- flag    test n1<n2, unsigned
+843C  3684         DB LOW(link), HIGH(link)
+                   link SET $+1
+843E  0002553C     DB 0,2,'U<'
+8442  51DD         ULESS: acall MINUS  ; TOS=u1-u2, cy set if u1<u2
+8444  80C4         sjmp cyprop  ; propagate cy thru TOS
+                   
+                   ;X U>    u1 u2 -- flag       test u1>u2, unsigned
+8446  3F84         DB LOW(link), HIGH(link)
+                   link SET $+1
+8448  0002553E     DB 0,2,'U>'
+844C  314E         UGREATER: acall SWOP
+844E  80F2         sjmp ULESS
+                   
+                   ; LOOP AND BRANCH OPERATIONS ====================
+                   
+                   ; branch and ?branch are done with sjmp and jz,
+                   ; respectively, using the following routines
+                   ; which leave a value in A.  Typical use:
+                   ;   lcall zerosense, jz destadr
+                   ;   lcall loopsense, jz destadr, lcall unloop
+                   ; LEAVE may exit loop by branching ^--here
+                   
+8450  4984         DB LOW(link), HIGH(link)
+                   link SET $+1
+8452  00073F42..   DB 0,7,'?BRANCH'
+                   qbranch:
+                   zerosense:  ; n --     leave zero in A if TOS=0
+845B  E2           movx a,@r0  ; new TOS in a:r2
+845C  FA           mov r2,a
+845D  08           inc r0
+845E  E2           movx a,@r0
+845F  08           inc r0
+8460  C583         xch a,dph  ; DPH=new TOS hi, A=old DPH
+8462  4582         orl a,dpl  ; A=0 if old TOS was zero
+8464  8A82         mov dpl,r2  ; new TOS lo in DPL
+8466  22           ret
+                   
+                   ; LOOP and +LOOP are done with jz, using the
+                   ; following routines which leave a value in A.
+                   ; If the loop terminates, (index crosses 8000h),
+                   ; a nonzero value is left in A.  A=0 to loop.
+                   ; Typical use:
+                   ;   lcall loopsense, jz destadr, lcall unloop
+                   ; LEAVE may exit loop by branching ^-here
+                   ; The topmost loop index is in regs r7:r6.
+                   
+8467  5384         DB LOW(link), HIGH(link)
+                   link SET $+1
+8469  0006284C..   DB 0,6,'(LOOP)'
+                   xloop:
+                   loopsense:  ; --        leave 0 in A if 'loop'
+8471  EE           mov a,r6  ; add 1 to loop index
+8472  2401         add a,#1  ;  ...leaves OV flag set if
+8474  FE           mov r6,a  ;  loop terminates
+8475  EF           mov a,r7
+8476  3400         addc a,#0
+8478  FF           mov r7,a
+8479  20D220       jb psw.2,termloop  ; jump if OV set
+847C  E4           takeloop: clr a  ; OV clear, make A zero
+847D  22           ret  ;   to take loop branch
+                   
+847E  6A84         DB LOW(link), HIGH(link)
+                   link SET $+1
+8480  0007282B..   DB 0,7,'(+LOOP)'
+                   xplusloop:
+                   pluslpsense:  ; n --    leave 0 in A if '+loop'
+8489  EE           mov a,r6  ; add TOS to loop index
+848A  2582         add a,dpl  ;  ...leaves OV flag set if
+848C  FE           mov r6,a  ;  loop terminates
+848D  EF           mov a,r7
+848E  3583         addc a,dph
+8490  FF           mov r7,a
+8491  E2           movx a,@r0  ; pop new TOS, OV unaffected
+8492  F582         mov dpl,a
+8494  08           inc r0
+8495  E2           movx a,@r0
+8496  F583         mov dph,a
+8498  08           inc r0
+8499  30D2E0       jnb psw.2,takeloop  ; jump if OV clear
+849C  E4           termloop: clr a  ; OV set, make A nonzero
+849D  F4           cpl a  ;  to force loop termination
+849E  22           ret
+                   
+                   ;Z (do)    n1|u1 n2|u2 --  R: -- sys1 sys2
+                   ;Z                           run-time code for DO
+                   ; '83 and ANSI standard loops terminate when the
+                   ; boundary of limit-1 and limit is crossed, in
+                   ; either direction.  This can be conveniently
+                   ; implemented by making the limit 8000h, so that
+                   ; arithmetic overflow logic can detect crossing.
+                   ; I learned this trick from Laxen & Perry F83.
+                   ; fudge factor = 8000h-limit, to be added to
+                   ; the start value.
+849F  8184         DB LOW(link), HIGH(link)
+                   link SET $+1
+84A1  00042844..   DB 0,4,'(DO)'
+                   XDO:  ; limit index --
+84A7  D003         pop dr3  ; get return adrs in r3:r2
+84A9  D002         pop dr2
+84AB  C006         push dr6  ; push previous index
+84AD  C007         push dr7
+84AF  E2           movx a,@r0  ; get (-limit) + 8000h
+84B0  08           inc r0  ;   = (~limit) + 8001h
+84B1  F4           cpl a  ;   in r5:r4
+84B2  2401         add a,#01
+84B4  FC           mov r4,a
+84B5  E2           movx a,@r0
+84B6  08           inc r0
+84B7  F4           cpl a
+84B8  3480         addc a,#0x80
+84BA  FD           mov r5,a
+84BB  C004         push dr4  ; push this fudge factor
+84BD  C005         push dr5
+84BF  EC           mov a,r4  ; fudge+index -> r7:r6
+84C0  2582         add a,dpl
+84C2  FE           mov r6,a
+84C3  ED           mov a,r5
+84C4  3583         addc a,dph
+84C6  FF           mov r7,a
+84C7  C002         push dr2  ; restore return addr
+84C9  C003         push dr3
+84CB  213D         ajmp poptos  ; go pop new TOS
+                   
+                   ;C I        -- n   R: sys1 sys2 -- sys1 sys2
+                   ;C                   get the innermost loop index
+84CD  A284         DB LOW(link), HIGH(link)
+                   link SET $+1
+84CF  000149       DB 0,1,'I'
+84D2  18           II: dec r0  ; push old TOS
+84D3  E583         mov a,dph
+84D5  F2           movx @r0,a
+84D6  18           dec r0
+84D7  E582         mov a,dpl
+84D9  F2           movx @r0,a
+84DA  A981         mov r1,sp  ; get copy of SP
+84DC  19           dec r1  ; skip return address
+84DD  19           dec r1
+84DE  19           dec r1  ; skip hi byte of fudge
+84DF  C3           clr c
+84E0  EE           mov a,r6  ; index-fudge = true index
+84E1  97           subb a,@r1
+84E2  F582         mov dpl,a
+84E4  09           inc r1
+84E5  EF           mov a,r7
+84E6  97           subb a,@r1
+84E7  F583         mov dph,a  ; leaves true index on TOS
+84E9  22           ret
+                   
+                   ;C J        -- n   R: 4*sys -- 4*sys
+                   ;C                      get the second loop index
+84EA  D084         DB LOW(link), HIGH(link)
+                   link SET $+1
+84EC  00014A       DB 0,1,'J'
+84EF  18           JJ: dec r0  ; push old TOS
+84F0  E583         mov a,dph
+84F2  F2           movx @r0,a
+84F3  18           dec r0
+84F4  E582         mov a,dpl
+84F6  F2           movx @r0,a
+84F7  A981         mov r1,sp  ; get copy of SP
+84F9  19           dec r1  ; skip return address
+84FA  19           dec r1
+84FB  19           dec r1  ; skip inner fudge factor
+84FC  19           dec r1
+84FD  8703         mov dr3,@r1  ; outer index hi
+84FF  19           dec r1
+8500  8702         mov dr2,@r1  ; outer index lo
+8502  19           dec r1
+8503  87F0         mov b,@r1  ; outer fudge hi
+8505  19           dec r1
+8506  C3           clr c
+8507  EA           mov a,r2  ; index-fudge = true index
+8508  97           subb a,@r1
+8509  F582         mov dpl,a
+850B  EB           mov a,r3
+850C  95F0         subb a,b
+850E  F583         mov dph,a  ; leaves true index on TOS
+8510  22           ret
+                   
+                   ;C UNLOOP   --   R: sys1 sys2 --  drop loop parms
+8511  ED84         DB LOW(link), HIGH(link)
+                   link SET $+1
+8513  0006554E..   DB 0,6,'UNLOOP'
+851B  D003         UNLOOP: pop dr3  ; get return adrs in r3:r2
+851D  D002         pop dr2
+851F  1581         dec sp  ; discard fudge factor
+8521  1581         dec sp
+8523  D007         pop dr7  ; restore previous loop index
+8525  D006         pop dr6
+8527  C002         push dr2  ; restore return addr
+8529  C003         push dr3
+852B  22           ret
+                   
+                   ; MULTIPLY AND DIVIDE ===========================
+                   
+                   ;C UM*     u1 u2 -- ud   unsigned 16x16->32 mult.
+852C  1485         DB LOW(link), HIGH(link)
+                   link SET $+1
+852E  0003554D..   DB 0,3,'UM*'
+8533  E2           UMSTAR: movx a,@r0  ; u1 Lo in r1
+8534  F9           mov r1,a
+8535  08           inc r0  ; u1 Hi in mem!
+                   
+8536  E9           mov a,r1  ; u1L*u2L -> B:A -> r3:r2
+8537  8582F0       mov b,dpl
+853A  A4           mul ab
+853B  FA           mov r2,a
+853C  ABF0         mov r3,b
+                   
+853E  E9           mov a,r1  ; u1L*u2H -> B:A
+853F  8583F0       mov b,dph  ;       add into r4:r3
+8542  A4           mul ab
+8543  2B           add a,r3
+8544  FB           mov r3,a
+8545  E4           clr a
+8546  35F0         addc a,b
+8548  FC           mov r4,a
+                   
+8549  E2           movx a,@r0  ; u1H*u2L -> B:A
+854A  8582F0       mov b,dpl  ;       add into r4:r3
+854D  A4           mul ab
+854E  2B           add a,r3
+854F  FB           mov r3,a
+8550  EC           mov a,r4
+8551  35F0         addc a,b
+8553  FC           mov r4,a
+8554  E4           clr a  ;       w/possible cy->r5
+8555  3400         addc a,#0
+8557  FD           mov r5,a
+                   
+8558  E2           movx a,@r0  ; u1H*u2H -> B:A
+8559  8583F0       mov b,dph  ;       add into r5:r4
+855C  A4           mul ab
+855D  2C           add a,r4
+855E  FC           mov r4,a
+855F  ED           mov a,r5
+8560  35F0         addc a,b
+8562  F583         mov dph,a  ; result in dph:r4:r3:r2
+8564  8C82         mov dpl,r4
+8566  EB           mov a,r3
+8567  F2           movx @r0,a
+8568  18           dec r0
+8569  EA           mov a,r2
+856A  F2           movx @r0,a
+856B  22           ret
+                   
+                   ;C UM/MOD   ud u1 -- u2 u3     unsigned 32/16->16
+856C  2F85         DB LOW(link), HIGH(link)
+                   link SET $+1
+856E  0006554D..   DB 0,6,'UM/MOD'
+                   UMSLASHMOD:  ; DPH:DPL = divisor
+8576  E2           movx a,@r0  ; r2:r3:r4:r5 = dividend
+8577  FB           mov r3,a  ; note stack order:
+8578  08           inc r0  ;  ^      xxxx
+8579  E2           movx a,@r0  ;  |      xxxx
+857A  FA           mov r2,a  ; high   hi byte \ low
+857B  08           inc r0  ; adrs   lo byte /  cell
+857C  E2           movx a,@r0  ;        hi byte \ high
+857D  FD           mov r5,a  ;  R0--> lo byte /  cell
+857E  08           inc r0  ;  on    -------
+857F  E2           movx a,@r0  ;  entry
+8580  FC           mov r4,a  ;
+8581  7911         mov r1,#17  ; loop counter
+8583  C3           clr c
+8584  8029         sjmp div2
+                   div1:  ; division loop
+8586  EB           mov a,r3
+8587  33           rlc a
+8588  FB           mov r3,a
+8589  EA           mov a,r2
+858A  33           rlc a
+858B  FA           mov r2,a
+858C  500C         jnc div3
+                   ; here cy=1, cy:r2:r3 is a 17 bit value,
+                   ; we know we can subtract divisor
+858E  C3           clr c
+858F  EB           mov a,r3
+8590  9582         subb a,dpl
+8592  FB           mov r3,a
+8593  EA           mov a,r2
+8594  9583         subb a,dph
+8596  FA           mov r2,a
+8597  C3           clr c
+8598  8014         sjmp div4
+                   div3:  ; here cy=0, r2:r3 is a 16 bit value
+859A  C3           clr c
+859B  EB           mov a,r3
+859C  9582         subb a,dpl
+859E  FB           mov r3,a
+859F  EA           mov a,r2
+85A0  9583         subb a,dph
+85A2  FA           mov r2,a
+85A3  5009         jnc div4
+                   ; borrow occurred -- undo the subtract
+85A5  EB           mov a,r3
+85A6  2582         add a,dpl
+85A8  FB           mov r3,a
+85A9  EA           mov a,r2
+85AA  3583         addc a,dph
+85AC  FA           mov r2,a
+85AD  D3           setb c
+                   div4:  ; here cy=0 if subtracted, cy=1 if not
+85AE  B3           cpl c
+85AF  ED           div2: mov a,r5
+85B0  33           rlc a
+85B1  FD           mov r5,a
+85B2  EC           mov a,r4
+85B3  33           rlc a
+85B4  FC           mov r4,a
+85B5  D9CF         djnz r1,div1
+85B7  8D82         mov dpl,r5  ; put quotient in TOS
+85B9  8C83         mov dph,r4
+85BB  EA           mov a,r2  ; push remainder on stack
+85BC  F2           movx @r0,a
+85BD  18           dec r0
+85BE  EB           mov a,r3
+85BF  F2           movx @r0,a
+85C0  22           ret
+                   
+                   ; BLOCK AND STRING OPERATIONS ===================
+                   
+                   ;C FILL    c-addr u char --  fill Data mem w/char
+85C1  6F85         DB LOW(link), HIGH(link)
+                   link SET $+1
+85C3  00044649..   DB 0,4,'FILL'
+85C9  AC82         FILL: mov r4,dpl  ; stash char temporarily
+85CB  E2           movx a,@r0  ; get count in r3:r2
+85CC  FA           mov r2,a
+85CD  08           inc r0
+85CE  E2           movx a,@r0
+85CF  FB           mov r3,a
+85D0  08           inc r0
+85D1  E2           movx a,@r0  ; get addr in DPTR
+85D2  F582         mov dpl,a
+85D4  08           inc r0
+85D5  E2           movx a,@r0
+85D6  F583         mov dph,a
+85D8  08           inc r0
+85D9  EC           mov a,r4  ; get char in A
+85DA  0B           inc r3  ; adjust r3,r2 for djnz loop
+85DB  0A           inc r2
+85DC  8002         sjmp filltest
+85DE  F0           fillloop: movx @dptr,a
+85DF  A3           inc dptr
+85E0  DAFC         filltest: djnz r2,fillloop
+85E2  DBFA         djnz r3,fillloop
+85E4  213D         ajmp poptos  ; pop new TOS
+                   
+                   ;Z I->D     c-addr1 c-addr2 u --  move Code->Data
+                   ; Block move from Code space to Data space.
+                   ;   ?DUP IF
+                   ;     OVER + SWAP DO
+                   ;       DUP IC@ I C! 1+
+                   ;     LOOP DUP
+                   ;   THEN 2DROP ;
+85E6  C485         DB LOW(link), HIGH(link)
+                   link SET $+1
+85E8  0004492D..   DB 0,4,'I->D'
+85EE  312E         ITOD: acall QDUP
+85F0  915B         acall zerosense
+85F2  601A         jz itod2
+85F4  316D         acall OVER
+85F6  51AC         acall PLUS
+85F8  314E         acall SWOP
+85FA  91A7         acall XDO
+85FC  311D         itod1: acall DUP
+85FE  519F         acall ICFETCH
+8600  91D2         acall II
+8602  5155         acall CSTORE
+8604  714F         acall ONEPLUS
+8606  9171         acall loopsense
+8608  60F2         jz itod1
+860A  B11B         acall UNLOOP
+860C  311D         acall DUP
+860E  313D         itod2: acall DROP
+8610  213D         ajmp DROP
+                   
+                   ;Z D->I     c-addr1 c-addr2 u --  move Data->Code
+                   ; Block move from Data space to Code space.
+                   ; On the 8051 this is identical to CMOVE.
+8612  E985         DB LOW(link), HIGH(link)
+                   link SET $+1
+8614  0004442D..   DB 0,4,'D->I'
+861A  8009         DTOI: sjmp CMOVE
+                   
+                   ;X CMOVE   c-addr1 c-addr2 u --  move from bottom
+                   ; as defined in the ANSI optional String word set
+                   ; On byte machines, CMOVE and CMOVE> are logical
+                   ; factors of MOVE.  They are easy to implement on
+                   ; CPUs which have a block-move instruction.
+                   ;   ?DUP IF
+                   ;     OVER + SWAP DO
+                   ;       DUP C@ I C! 1+
+                   ;     LOOP DUP
+                   ;   THEN 2DROP ;
+861C  1586         DB LOW(link), HIGH(link)
+                   link SET $+1
+861E  0005434D..   DB 0,5,'CMOVE'
+8625  312E         CMOVE: acall QDUP
+8627  915B         acall zerosense
+8629  601A         jz cmove2
+862B  316D         acall OVER
+862D  51AC         acall PLUS
+862F  314E         acall SWOP
+8631  91A7         acall XDO
+8633  311D         cmove1: acall DUP
+8635  516F         acall CFETCH
+8637  91D2         acall II
+8639  5155         acall CSTORE
+863B  714F         acall ONEPLUS
+863D  9171         acall loopsense
+863F  60F2         jz cmove1
+8641  B11B         acall UNLOOP
+8643  311D         acall DUP
+8645  313D         cmove2: acall DROP
+8647  213D         ajmp DROP
+                   
+                   ;X CMOVE>  c-addr1 c-addr2 u --  move from top
+                   ; as defined in the ANSI optional String word set
+                   ;   ?DUP IF
+                   ;     1- ROT OVER +   \ addr2 u-1 addr1+u-1
+                   ;     ROT ROT OVER +  \ addr1+u-1 addr2 addr2+u-1
+                   ;     DO
+                   ;       DUP C@ I C! 1-
+                   ;     -1 +LOOP DUP
+                   ;   THEN 2DROP ;
+8649  1F86         DB LOW(link), HIGH(link)
+                   link SET $+1
+864B  0006434D..   DB 0,6,'CMOVE>'
+8653  312E         CMOVEUP: acall QDUP
+8655  915B         acall zerosense
+8657  6028         jz cmovu2
+8659  7157         acall ONEMINUS
+865B  3187         acall ROT
+865D  316D         acall OVER
+865F  51AC         acall PLUS
+8661  3187         acall ROT
+8663  3187         acall ROT
+8665  316D         acall OVER
+8667  51AC         acall PLUS
+8669  91A7         acall XDO
+866B  311D         cmovu1: acall DUP
+866D  516F         acall CFETCH
+866F  91D2         acall II
+8671  5155         acall CSTORE
+8673  7157         acall ONEMINUS
+8675  1172         acall LIT
+8677  FFFF         DB LOW(-1), HIGH(-1)
+8679  9189         acall pluslpsense
+867B  60EE         jz cmovu1
+867D  B11B         acall UNLOOP
+867F  311D         acall DUP
+8681  313D         cmovu2: acall DROP
+8683  213D         ajmp DROP
+                   
+                   ;Z SKIP   c-addr u c -- c-addr' u'
+                   ;Z                          skip matching chars
+                   ; Although SKIP, SCAN, and S= are perhaps not the
+                   ; ideal factors of WORD and FIND, they closely
+                   ; follow the string operations available on many
+                   ; CPUs, and so are easy to implement and fast.
+8685  4C86         DB LOW(link), HIGH(link)
+                   link SET $+1
+8687  0004534B..   DB 0,4,'SKIP'
+868D  AC82         XSKIP: mov r4,dpl  ; stash char temporarily
+868F  E2           movx a,@r0  ; get count in r3:r2
+8690  FA           mov r2,a
+8691  08           inc r0
+8692  E2           movx a,@r0
+8693  FB           mov r3,a
+8694  08           inc r0
+8695  E2           movx a,@r0  ; get addr in DPTR
+8696  F582         mov dpl,a
+8698  08           inc r0
+8699  E2           movx a,@r0
+869A  F583         mov dph,a
+869C  0B           inc r3  ; adj r3,r2 for djnz loop
+869D  0A           inc r2
+869E  8005         sjmp skiptest
+86A0  E0           skiploop: movx a,@dptr  ; get char
+86A1  6C           xrl a,r4  ; compare with desired
+86A2  7005         jnz skipmis  ; exit if mismatch
+86A4  A3           inc dptr
+86A5  DAF9         skiptest: djnz r2,skiploop
+86A7  DBF7         djnz r3,skiploop
+                   ; count exhausted; r3:r2=0000,
+                   ;    adrs points past last char
+                   skipmis:  ; either mismatch, or count exhausted
+86A9  E583         mov a,dph  ; push updated addr
+86AB  F2           movx @r0,a
+86AC  18           dec r0
+86AD  E582         mov a,dpl
+86AF  F2           movx @r0,a
+86B0  1A           dec r2  ; adjust r3,r2 back
+86B1  1B           dec r3  ;   to a normal count,
+86B2  8B83         mov dph,r3  ; put in TOS,
+86B4  8A82         mov dpl,r2
+86B6  A3           inc dptr  ; adjust for extra decr
+86B7  22           ret
+                   
+                   ;Z SCAN    c-addr u c -- c-addr' u'
+                   ;Z                      find matching char
+86B8  8886         DB LOW(link), HIGH(link)
+                   link SET $+1
+86BA  00045343..   DB 0,4,'SCAN'
+86C0  AC82         SCAN: mov r4,dpl  ; stash char temporarily
+86C2  E2           movx a,@r0  ; get count in r3:r2
+86C3  FA           mov r2,a
+86C4  08           inc r0
+86C5  E2           movx a,@r0
+86C6  FB           mov r3,a
+86C7  08           inc r0
+86C8  E2           movx a,@r0  ; get addr in DPTR
+86C9  F582         mov dpl,a
+86CB  08           inc r0
+86CC  E2           movx a,@r0
+86CD  F583         mov dph,a
+86CF  0B           inc r3  ; adj r3,r2 for djnz loop
+86D0  0A           inc r2
+86D1  8005         sjmp scantest
+86D3  E0           scanloop: movx a,@dptr  ; get char
+86D4  6C           xrl a,r4  ; compare with desired
+86D5  6005         jz scanmis  ; exit if match
+86D7  A3           inc dptr
+86D8  DAF9         scantest: djnz r2,scanloop
+86DA  DBF7         djnz r3,scanloop
+                   ; count exhausted; r3:r2=0000
+                   ;   adrs points past last char
+                   scanmis:  ; either match, or count exhausted
+86DC  E583         mov a,dph  ; push updated addr
+86DE  F2           movx @r0,a
+86DF  18           dec r0
+86E0  E582         mov a,dpl
+86E2  F2           movx @r0,a
+86E3  1A           dec r2  ; adjust r3,r2 back
+86E4  1B           dec r3  ;   to a normal count,
+86E5  8B83         mov dph,r3  ; put in TOS,
+86E7  8A82         mov dpl,r2
+86E9  A3           inc dptr  ; adjust for extra decr
+86EA  22           ret
+                   
+                   ;Z S=    c-addr1 c-addr2 u -- n   string compare
+                   ;Z             n<0: s1<s2, n=0: s1=s2, n>0: s1>s2
+                   ; Omitted in 8051 version.
+                   
+                   ;Z N=    c-addr1 c-addr2 u -- n   string:name cmp
+                   ;Z             n<0: s1<s2, n=0: s1=s2, n>0: s1>s2
+                   ;   ?DUP IF
+                   ;       OVER + SWAP DO
+                   ;           DUP C@ I IC@ -
+                   ;           ?DUP IF NIP UNLOOP EXIT THEN
+                   ;       1+ LOOP DUP
+                   ;   THEN 2DROP 0 ;
+                   ; Harvard model: c-addr1=>Data, c-addr2=>Code.
+86EB  BB86         DB LOW(link), HIGH(link)
+                   link SET $+1
+86ED  00024E3D     DB 0,2,'N='
+86F1  C007         NEQUAL: push dr7
+86F3  C006         push dr6
+86F5  AA82         mov r2,dpl  ; count
+86F7  AB83         mov r3,dph
+86F9  E2           movx a,@r0  ; get Code addr in r5:r4
+86FA  FC           mov r4,a
+86FB  08           inc r0
+86FC  E2           movx a,@r0
+86FD  FD           mov r5,a
+86FE  08           inc r0
+86FF  E2           movx a,@r0  ; get Data addr in r7:r6
+8700  FE           mov r6,a
+8701  08           inc r0
+8702  E2           movx a,@r0
+8703  FF           mov r7,a
+8704  08           inc r0
+8705  0B           inc r3  ; adjust for djnz loop
+8706  0A           inc r2
+8707  801A         sjmp Nequtest
+8709  8D83         Nequloop: mov dph,r5  ; get Code char
+870B  8C82         mov dpl,r4
+870D  E4           clr a
+870E  93           movc a,@a+dptr
+870F  F9           mov r1,a
+8710  A3           inc dptr
+8711  AD83         mov r5,dph
+8713  AC82         mov r4,dpl
+8715  8F83         mov dph,r7  ; get Data char
+8717  8E82         mov dpl,r6
+8719  E0           movx a,@dptr
+871A  A3           inc dptr
+871B  AF83         mov r7,dph
+871D  AE82         mov r6,dpl
+871F  C3           clr c  ; Data-Code
+8720  99           subb a,r1
+8721  700A         jnz Nequfail
+8723  DAE4         Nequtest: djnz r2,Nequloop
+8725  DBE2         djnz r3,Nequloop
+8727  8B83         mov dph,r3  ; strings match, r3=0,
+8729  8B82         mov dpl,r3  ;  so make TOS=0
+872B  8008         sjmp Nequdone
+872D  95E0         Nequfail: subb a,acc  ; -1 if cy set, 0 if clr
+872F  F583         mov dph,a  ; (Data<Code) (Data>Code)
+8731  4401         orl a,#1  ; TOS = FFFF or 0001
+8733  F582         mov dpl,a
+8735  D006         Nequdone: pop dr6
+8737  D007         pop dr7
+8739  22           ret
+                   
+                   ;         acall QDUP
+                   ;         acall zerosense
+                   ;         jz sequ3
+                   ;         acall OVER
+                   ;         acall PLUS
+                   ;         acall SWOP
+                   ;         acall XDO
+                   ; sequ1:  acall DUP
+                   ;         acall CFETCH
+                   ;         acall II
+                   ;         acall ICFETCH
+                   ;         acall MINUS
+                   ;         acall QDUP
+                   ;         acall zerosense
+                   ;         jz sequ2
+                   ;         acall NIP
+                   ;         acall UNLOOP
+                   ;         ret
+                   ; sequ2:  acall ONEPLUS
+                   ;         acall loopsense
+                   ;         jz sequ1
+                   ;         acall UNLOOP
+                   ;         acall DUP
+                   ; sequ3:  acall DROP
+                   ;         acall DROP
+                   ;         acall LIT
+                   ;         .drw 0
+                   ;         ret
+                   
+                   ; ===============================================
+                   ; CamelForth for the Intel 8051
+                   ; (c) 1994 Bradford J. Rodriguez
+                   ; Permission is granted to freely copy, modify,
+                   ; and distribute this program for personal or
+                   ; educational use.  Commercial inquiries should
+                   ; be directed to the author at 221 King St. E.,
+                   ; #32, Hamilton, Ontario L8N 1B5 Canada
+                   ;
+                   ; CAMEL51D.AZM: CPU and Model Dependencies
+                   ;   Source code is for the A51 assembler.
+                   ;   Forth words are documented as follows:
+                   ;*   NAME     stack -- stack    description
+                   ;   Word names in upper case are from the ANS
+                   ;   Forth Core word set.  Names in lower case are
+                   ;   "internal" implementation words & extensions.
+                   ;
+                   ; Subroutine-Threaded Forth model for Intel 8051
+                   ;   cell size is   16 bits (2 bytes)
+                   ;   char size is    8 bits (1 byte)
+                   ;   address unit is 8 bits (1 byte), i.e.,
+                   ;       addresses are byte-aligned.
+                   ; ===============================================
+                   
+                   ; ALIGNMENT AND PORTABILITY OPERATORS ===========
+                   ; Many of these are synonyms for other words,
+                   ; and so are defined as CODE words.
+                   
+                   ;C ALIGN    --                         align HERE
+873A  EE86         DB LOW(link), HIGH(link)
+                   link SET $+1
+873C  0005414C..   DB 0,5,'ALIGN'
+8743  22           ALIGN: ret  ; noop!
+                   
+                   ;C ALIGNED  addr -- a-addr       align given addr
+8744  3D87         DB LOW(link), HIGH(link)
+                   link SET $+1
+8746  0007414C..   DB 0,7,'ALIGNED'
+874F  22           ALIGNED: ret  ; noop!
+                   
+                   ;Z CELL     -- n                 size of one cell
+8750  4787         DB LOW(link), HIGH(link)
+                   link SET $+1
+8752  00044345..   DB 0,4,'CELL'
+8758  11D1         CELL: acall DOCON
+875A  0200         DB LOW(2), HIGH(2)
+                   
+                   ;C CELL+    a-addr1 -- a-addr2      add cell size
+                   ;   2 + ;
+875C  5387         DB LOW(link), HIGH(link)
+                   link SET $+1
+875E  00054345..   DB 0,5,'CELL+'
+8765  A3           CELLPLUS: inc dptr
+8766  A3           inc dptr
+8767  22           ret
+                   
+                   ;C CELLS    n1 -- n2            cells->adrs units
+8768  5F87         DB LOW(link), HIGH(link)
+                   link SET $+1
+876A  00054345..   DB 0,5,'CELLS'
+8771  6174         CELLS: ajmp twostar
+                   
+                   ;C CHAR+    c-addr1 -- c-addr2   add char size
+8773  6B87         DB LOW(link), HIGH(link)
+                   link SET $+1
+8775  00054348..   DB 0,5,'CHAR+'
+877C  A3           CHARPLUS: inc dptr
+877D  22           ret
+                   
+                   ;C CHARS    n1 -- n2            chars->adrs units
+877E  7687         DB LOW(link), HIGH(link)
+                   link SET $+1
+8780  00054348..   DB 0,5,'CHARS'
+8787  22           CHARS: ret
+                   
+                   ;C >BODY    xt -- a-addr      adrs of CREATE data
+                   ;   3 + I@ ;                   8051 (3 byte CALL)
+8788  8187         DB LOW(link), HIGH(link)
+                   link SET $+1
+878A  00053E42..   DB 0,5,'>BODY'
+8791  A3           TOBODY: inc dptr
+8792  A3           inc dptr
+8793  A3           inc dptr
+8794  418D         ajmp IFETCH
+                   
+                   ; Note that I@ and I! use lo,hi byte order (same
+                   ; as 8086 and Z80), but the 8051 LCALL and LJMP
+                   ; addresses are stored hi,lo.  This difference
+                   ; is encapsulated within ,XT !CF and ,CF .
+                   
+                   ;X COMPILE,  xt --         append execution token
+                   ; I called this word ,XT before I discovered that
+                   ; it is defined in the ANSI standard as COMPILE,.
+                   ; On a DTC Forth this simply appends xt (like , )
+                   ; but on an STC Forth this must append 'CALL xt'.
+                   ;   012 IC, >< I, ;  12h = 8051 Lcall instruction
+8796  8B87         DB LOW(link), HIGH(link)
+                   link SET $+1
+8798  0008434F..   DB 0,8,'COMPILE,'
+87A2  1172         COMMAXT: acall LIT
+87A4  1200         DB LOW(0x12), HIGH(0x12)
+87A6  128F5A       lcall ICCOMMA
+87A9  7166         acall SWAPBYTES
+87AB  028F47       ljmp ICOMMA
+                   
+                   ;Z !CF    adrs cfa --   set code action of a word
+                   ;   012 OVER IC!         store 'LCALL adrs' instr
+                   ;   1+ SWAP >< SWAP I! ;     8051 Harvard VERSION
+                   ; Depending on the implementation this could
+                   ; append CALL adrs or JUMP adrs.
+87AE  9987         DB LOW(link), HIGH(link)
+                   link SET $+1
+87B0  00032143..   DB 0,3,'!CF'
+87B5  1172         STORECF: acall LIT
+87B7  1200         DB LOW(0x12), HIGH(0x12)
+87B9  316D         acall OVER
+87BB  5185         acall ICSTORE
+87BD  714F         acall ONEPLUS
+87BF  314E         acall SWOP
+87C1  7166         acall SWAPBYTES
+87C3  314E         acall SWOP
+87C5  417C         ajmp ISTORE
+                   
+                   ;Z ,CF    adrs --             append a code field
+                   ;   012 IC, >< I, ;          8051 Harvard VERSION
+87C7  B187         DB LOW(link), HIGH(link)
+                   link SET $+1
+87C9  00032C43..   DB 0,3,',CF'
+87CE  80D2         COMMACF: sjmp COMMAXT
+                   
+                   ;Z !COLON   --       change code field to docolon
+                   ;   -5 IALLOT ;           8051 Harvard VERSION
+                   ; This should be used immediately after CREATE.
+                   ; This is made a distinct word, because on an STC
+                   ; Forth, colon definitions have no code field.
+87D0  CA87         DB LOW(link), HIGH(link)
+                   link SET $+1
+87D2  00062143..   DB 0,6,'!COLON'
+87DA  1172         STORCOLON: acall LIT
+87DC  FBFF         DB LOW(-5), HIGH(-5)
+87DE  028F3C       ljmp IALLOT
+                   
+                   ; ***
+                   ; This is approximately the end of the first 2K
+                   ; block.  CALLs and JMPs crossing this boundary
+                   ; must use the Long form.
+                   ; ***
+                   
+                   ;Z ,EXIT    --      append hi-level EXIT action
+                   ;   022 IC, ;               8051 VERSION
+                   ; This is made a distinct word, because on an STC
+                   ; Forth, it appends a RET instruction, not an xt.
+87E1  D387         DB LOW(link), HIGH(link)
+                   link SET $+1
+87E3  00052C45..   DB 0,5,',EXIT'
+87EA  128072       CEXIT: lcall LIT
+87ED  2200         DB LOW(0x22), HIGH(0x22)
+87EF  028F5A       ljmp ICCOMMA
+                   
+                   ; CONTROL STRUCTURES ============================
+                   ; These words allow Forth control structure words
+                   ; to be defined portably.
+                   
+                   ;Z ,BRANCH   xt --    append a branch instruction
+                   ; xt is the branch operator to use, e.g. qbranch
+                   ; or (loop).  It does NOT append the destination
+                   ; address.  On the 8051 this compiles
+                   ;         LCALL xt   jz-opcode
+                   ; unless xt=0 in which case the LCALL is omitted
+                   ; and an 'sjmp' instruction is compiled.
+                   ;   ?DUP IF ,XT 060 ELSE 080 THEN IC, ;
+87F2  E487         DB LOW(link), HIGH(link)
+                   link SET $+1
+87F4  00072C42..   DB 0,7,',BRANCH'
+87FD  12812E       COMMABRANCH: lcall QDUP
+8800  12845B       lcall zerosense
+8803  600B         jz combr1
+8805  1287A2       lcall COMMAXT  ; LCALL sense-routine
+8808  128072       lcall LIT
+880B  6000         DB LOW(0x60), HIGH(0x60)  ; jz opcode
+880D  028F5A       ljmp ICCOMMA
+8810  128072       combr1: lcall LIT
+8813  8000         DB LOW(0x80), HIGH(0x80)  ; sjmp opcode
+8815  028F5A       ljmp ICCOMMA
+                   
+                   ; high level code may use 'branc0x as an argument
+                   ; to ,BRANCH:
+                   branch EQU 0
+                   
+                   ; ;Z ,DEST   dest --        append a branch address
+                   ; This appends the given destination address to
+                   ; the branch instruction.  On the 8051 this is a
+                   ; one-byte relative address.
+                   ;   IHERE 1+ - IC, ;
+8818  F587         DB LOW(link), HIGH(link)
+                   link SET $+1
+881A  00052C44..   DB 0,5,',DEST'
+8821  128F2D       COMMADEST: lcall IHERE
+8824  12834F       lcall ONEPLUS
+8827  1282DD       lcall MINUS
+882A  E15A         ajmp ICCOMMA
+                   
+                   ;Z !DEST   dest adrs --    change a branch dest'n
+                   ; Changes the destination address found at 'adrs'
+                   ; to the given 'dest'.  On the 8051 this is a
+                   ; one-byte relative address.
+                   ;   TUCK 1+ - SWAP IC! ;
+882C  1B88         DB LOW(link), HIGH(link)
+                   link SET $+1
+882E  00052144..   DB 0,5,'!DEST'
+8835  12823D       STOREDEST: lcall TUCK
+8838  12834F       lcall ONEPLUS
+883B  1282DD       lcall MINUS
+883E  12814E       lcall SWOP
+8841  028285       ljmp ICSTORE
+                   
+                   ;Z ,UNLOOP  --       append an UNloop instruction
+                   ; Used after a LOOP or +LOOP is compiled.
+                   ; Required on the 8051 because the loop branch
+                   ; must be followed by UNLOOP.  No-op on Z80.
+                   ;   ['] UNLOOP ,XT ;
+8844  2F88         DB LOW(link), HIGH(link)
+                   link SET $+1
+8846  00072C55..   DB 0,7,',UNLOOP'
+884F  128072       COMMAUNLOOP: lcall LIT
+8852  1B85         DB LOW(UNLOOP), HIGH(UNLOOP)
+8854  0287A2       ljmp COMMAXT
+                   
+                   ; HEADER STRUCTURE ==============================
+                   ; The structure of the Forth dictionary headers
+                   ; (name, link, immediate flag, and "smudge" bit)
+                   ; does not necessarily differ across CPUs.  This
+                   ; structure is not easily factored into distinct
+                   ; "portable" words; instead, it is implicit in
+                   ; the definitions of FIND and CREATE, and also in
+                   ; NFA>LFA, NFA>CFA, IMMED?, IMMEDIATE, HIDE, and
+                   ; REVEAL.  These words must be (substantially)
+                   ; rewritten if either the header structure or its
+                   ; inherent assumptions are changed.
+                   
+                   ; ===============================================
+                   ; CamelForth for the Intel 8051
+                   ; (c) 1994 Bradford J. Rodriguez
+                   ; Permission is granted to freely copy, modify,
+                   ; and distribute this program for personal or
+                   ; educational use.  Commercial inquiries should
+                   ; be directed to the author at 221 King St. E.,
+                   ; #32, Hamilton, Ontario L8N 1B5 Canada
+                   ;
+                   ; CAMEL51H.AZM: High Level Words
+                   ;   Source code is for the A51 assembler.
+                   ;   Forth words are documented as follows:
+                   ;x   NAME     stack -- stack    description
+                   ; ===============================================
+                   
+                   ; SYSTEM VARIABLES & CONSTANTS ==================
+                   
+                   ;C BL      -- char                 an ASCII space
+8857  4788         DB LOW(link), HIGH(link)
+                   link SET $+1
+8859  0002424C     DB 0,2,'BL'
+885D  1280D1       BL: lcall docon
+8860  2000         DB LOW(0x20), HIGH(0x20)
+                   
+                   ;Z TIBSIZE  -- n                      size of TIB
+8862  5A88         DB LOW(link), HIGH(link)
+                   link SET $+1
+8864  00075449..   DB 0,7,'TIBSIZE'
+886D  1280D1       TIBSIZE: lcall docon
+8870  7E00         DB LOW(126), HIGH(126)  ; 2 chars safety zone
+                   
+                   ;X TIB     -- a-addr        Terminal Input Buffer
+                   ;  HEX -80 USER TIB         below user area
+8872  6588         DB LOW(link), HIGH(link)
+                   link SET $+1
+8874  00035449..   DB 0,3,'TIB'
+8879  1280EC       TIB: lcall douser
+887C  80FF         DB LOW(-128), HIGH(-128)
+                   
+                   ;Z u0      -- a-addr       current user area adrs
+                   ;  0 USER U0
+887E  7588         DB LOW(link), HIGH(link)
+                   link SET $+1
+8880  00025530     DB 0,2,'U0'
+8884  1280EC       U0: lcall douser
+8887  0000         DB LOW(0), HIGH(0)
+                   
+                   ;C >IN     -- a-addr        holds offset into TIB
+                   ;  2 USER >IN
+8889  8188         DB LOW(link), HIGH(link)
+                   link SET $+1
+888B  00033E49..   DB 0,3,'>IN'
+8890  1280EC       TOIN: lcall douser
+8893  0200         DB LOW(2), HIGH(2)
+                   
+                   ;C BASE    -- a-addr       holds conversion radix
+                   ;  4 USER BASE
+8895  8C88         DB LOW(link), HIGH(link)
+                   link SET $+1
+8897  00044241..   DB 0,4,'BASE'
+889D  1280EC       BASE: lcall douser
+88A0  0400         DB LOW(4), HIGH(4)
+                   
+                   ;C STATE   -- a-addr         holds compiler state
+                   ;  6 USER STATE
+88A2  9888         DB LOW(link), HIGH(link)
+                   link SET $+1
+88A4  00055354..   DB 0,5,'STATE'
+88AB  1280EC       STATE: lcall douser
+88AE  0600         DB LOW(6), HIGH(6)
+                   
+                   ;Z DP      -- a-addr         holds dictionary ptr
+                   ;  8 USER DP
+88B0  A588         DB LOW(link), HIGH(link)
+                   link SET $+1
+88B2  00024450     DB 0,2,'DP'
+88B6  1280EC       DP: lcall douser
+88B9  0800         DB LOW(8), HIGH(8)
+                   
+                   ;Z 'SOURCE  -- a-addr        two cells: len, adrs
+                   ; 10 USER 'SOURCE
+88BB  B388         DB LOW(link), HIGH(link)
+                   link SET $+1
+88BD  00072753..   DB 0,7,0x27,'SOURCE'  ; 27h = '
+88C6  1280EC       TICKSOURCE: lcall douser
+88C9  0A00         DB LOW(10), HIGH(10)
+                   
+                   ;Z LATEST    -- a-addr         last word in dict.
+                   ;   14 USER LATEST
+88CB  BE88         DB LOW(link), HIGH(link)
+                   link SET $+1
+88CD  00064C41..   DB 0,6,'LATEST'
+88D5  1280EC       LATEST: lcall douser
+88D8  0E00         DB LOW(14), HIGH(14)
+                   
+                   ;Z HP       -- a-addr                HOLD pointer
+                   ;   16 USER HP
+88DA  CE88         DB LOW(link), HIGH(link)
+                   link SET $+1
+88DC  00024850     DB 0,2,'HP'
+88E0  1280EC       HP: lcall douser
+88E3  1000         DB LOW(16), HIGH(16)
+                   
+                   ;Z LP       -- a-addr         Leave-stack pointer
+                   ;   18 USER LP
+88E5  DD88         DB LOW(link), HIGH(link)
+                   link SET $+1
+88E7  00024C50     DB 0,2,'LP'
+88EB  1280EC       LP: lcall douser
+88EE  1200         DB LOW(18), HIGH(18)
+                   
+                   ;Z IDP    -- a-addr        ROM dictionary pointer
+                   ;   20 USER IDP
+88F0  E888         DB LOW(link), HIGH(link)
+                   link SET $+1
+88F2  00034944..   DB 0,3,'IDP'
+88F7  1280EC       IDP: lcall douser
+88FA  1400         DB LOW(20), HIGH(20)
+                   
+                   ;Z S0       -- a-addr      end of parameter stack
+88FC  F388         DB LOW(link), HIGH(link)
+                   link SET $+1
+88FE  00025330     DB 0,2,'S0'
+8902  1280EC       S0: lcall douser
+8905  FF00         DB LOW(0x0FF), HIGH(0x0FF)
+                   
+                   ;X PAD       -- a-addr            user PAD buffer
+                   ;                         = end of hold area!
+8907  FF88         DB LOW(link), HIGH(link)
+                   link SET $+1
+8909  00035041..   DB 0,3,'PAD'
+890E  1280EC       PAD: lcall douser
+8911  2801         DB LOW(0x128), HIGH(0x128)
+                   
+                   ;Z L0       -- a-addr       bottom of Leave stack
+8913  0A89         DB LOW(link), HIGH(link)
+                   link SET $+1
+8915  00024C30     DB 0,2,'L0'
+8919  1280EC       L0: lcall douser
+891C  8001         DB LOW(0x180), HIGH(0x180)
+                   
+                   ;Z R0       -- a-addr         end of return stack
+                   ; on the 8051 this is the init value of RSP (SP).
+891E  1689         DB LOW(link), HIGH(link)
+                   link SET $+1
+8920  00025230     DB 0,2,'R0'
+8924  1280D1       RP0: lcall docon  ; note R0 is an 8051 reg!
+8927  0800         DB LOW(8), HIGH(8)
+                   
+                   ;Z uinit    -- addr  initial values for user area
+8929  2189         DB LOW(link), HIGH(link)
+                   link SET $+1
+892B  00055549..   DB 0,5,'UINIT'
+8932  1280F9       UINIT: lcall dorom
+8935  00000000..   DB LOW(0), HIGH(0), LOW(0), HIGH(0), LOW(10), HIGH(10), LOW(0), HIGH(0)  ; reserved,>IN,BASE,STATE
+893D  0060         DB LOW(dataram), HIGH(dataram)  ; DP
+893F  00000000     DB LOW(0), HIGH(0), LOW(0), HIGH(0)  ; SOURCE init'd elsewhere
+8943  8599         DB LOW(lastword), HIGH(lastword)  ; LATEST
+8945  00000000     DB LOW(0), HIGH(0), LOW(0), HIGH(0)  ; HP,LP init'd elsewhere
+8949  0020         DB LOW(coderam), HIGH(coderam)  ; IDP
+                   
+                   ;Z #init    -- n    #bytes of user area init data
+894B  2C89         DB LOW(link), HIGH(link)
+                   link SET $+1
+894D  00052349..   DB 0,5,'#INIT'
+8954  1280D1       NINIT: lcall docon
+8957  1600         DB LOW(22), HIGH(22)
+                   
+                   ; ARITHMETIC OPERATORS ==========================
+                   
+                   ;C S>D    n -- d           single -> double prec.
+                   ;   DUP 0< ;
+8959  4E89         DB LOW(link), HIGH(link)
+                   link SET $+1
+895B  0003533E..   DB 0,3,'S>D'
+8960  12811D       STOD: lcall DUP
+8963  028417       ljmp ZEROLESS
+                   
+                   ;Z ?NEGATE  n1 n2 -- n3  negate n1 if n2 negative
+                   ;   0< IF NEGATE THEN ;        ...a common factor
+8966  5C89         DB LOW(link), HIGH(link)
+                   link SET $+1
+8968  00073F4E..   DB 0,7,'?NEGATE'
+8971  128417       QNEGATE: lcall ZEROLESS
+8974  12845B       lcall zerosense
+8977  6003         jz qneg1
+8979  128341       lcall NEGATE
+897C  22           qneg1: ret
+                   
+                   ;C ABS     n1 -- +n2     absolute value
+                   ;   DUP ?NEGATE ;
+897D  6989         DB LOW(link), HIGH(link)
+                   link SET $+1
+897F  00034142..   DB 0,3,'ABS'
+8984  12811D       ABS: lcall DUP
+8987  80E8         sjmp QNEGATE
+                   
+                   ;X DNEGATE   d1 -- d2     negate double precision
+                   ;   SWAP INVERT SWAP INVERT 1 M+ ;
+8989  8089         DB LOW(link), HIGH(link)
+                   link SET $+1
+898B  0007444E..   DB 0,7,'DNEGATE'
+8994  12814E       DNEGATE: lcall SWOP
+8997  128330       lcall INVERT
+899A  12814E       lcall SWOP
+899D  128330       lcall INVERT
+89A0  128072       lcall LIT
+89A3  0100         DB LOW(1), HIGH(1)
+89A5  0282BF       ljmp MPLUS
+                   
+                   ;Z ?DNEGATE  d1 n -- d2   negate d1 if n negative
+                   ;   0< IF DNEGATE THEN ;       ...a common factor
+89A8  8C89         DB LOW(link), HIGH(link)
+                   link SET $+1
+89AA  00083F44..   DB 0,8,'?DNEGATE'
+89B4  128417       QDNEGATE: lcall ZEROLESS
+89B7  12845B       lcall zerosense
+89BA  6002         jz dneg1
+89BC  3194         acall DNEGATE
+89BE  22           DNEG1: ret
+                   
+                   ;X DABS     d1 -- +d2    absolute value dbl.prec.
+                   ;   DUP ?DNEGATE ;
+89BF  AB89         DB LOW(link), HIGH(link)
+                   link SET $+1
+89C1  00044441..   DB 0,4,'DABS'
+89C7  12811D       DABS: lcall DUP
+89CA  80E8         sjmp QDNEGATE
+                   
+                   ;C M*     n1 n2 -- d    signed 16*16->32 multiply
+                   ;   2DUP XOR >R        carries sign of the result
+                   ;   SWAP ABS SWAP ABS UM*
+                   ;   R> ?DNEGATE ;
+89CC  C289         DB LOW(link), HIGH(link)
+                   link SET $+1
+89CE  00024D2A     DB 0,2,'M*'
+89D2  713C         MSTAR: acall TWODUP
+89D4  128319       lcall XOR
+89D7  1281A0       lcall TOR
+89DA  12814E       lcall SWOP
+89DD  3184         acall ABS
+89DF  12814E       lcall SWOP
+89E2  3184         acall ABS
+89E4  128533       lcall UMSTAR
+89E7  1281B4       lcall RFROM
+89EA  80C8         sjmp QDNEGATE
+                   
+                   ;C SM/REM   d1 n1 -- n2 n3   symmetric signed div
+                   ;   2DUP XOR >R              sign of quotient
+                   ;   OVER >R                  sign of remainder
+                   ;   ABS >R DABS R> UM/MOD
+                   ;   SWAP R> ?NEGATE
+                   ;   SWAP R> ?NEGATE ;
+                   ; Ref. dpANS-6 section 3.2.2.1.
+89EC  CF89         DB LOW(link), HIGH(link)
+                   link SET $+1
+89EE  0006534D..   DB 0,6,'SM/REM'
+89F6  713C         SMSLASHREM: acall TWODUP
+89F8  128319       lcall XOR
+89FB  1281A0       lcall TOR
+89FE  12816D       lcall OVER
+8A01  1281A0       lcall TOR
+8A04  3184         acall ABS
+8A06  1281A0       lcall TOR
+8A09  31C7         acall DABS
+8A0B  1281B4       lcall RFROM
+8A0E  128576       lcall UMSLASHMOD
+8A11  12814E       lcall SWOP
+8A14  1281B4       lcall RFROM
+8A17  3171         acall QNEGATE
+8A19  12814E       lcall SWOP
+8A1C  1281B4       lcall RFROM
+8A1F  2171         ajmp  QNEGATE
+                   
+                   ;C FM/MOD   d1 n1 -- n2 n3   floored signed div'n
+                   ;   DUP >R              divisor
+                   ;   2DUP XOR >R         sign of quotient
+                   ;   >R                  divisor
+                   ;   DABS R@ ABS UM/MOD
+                   ;   SWAP R> ?NEGATE SWAP  apply sign to remainder
+                   ;   R> 0< IF              if quotient negative,
+                   ;       NEGATE
+                   ;       OVER IF             if remainder nonzero,
+                   ;         R@ ROT -  SWAP 1-     adjust rem,quot
+                   ;       THEN
+                   ;   THEN  R> DROP ;
+                   ; Ref. dpANS-6 section 3.2.2.1.
+8A21  EF89         DB LOW(link), HIGH(link)
+                   link SET $+1
+8A23  0006464D..   DB 0,6,'FM/MOD'
+8A2B  12811D       FMSLASHMOD: lcall DUP
+8A2E  1281A0       lcall TOR
+8A31  713C         acall TWODUP
+8A33  128319       lcall XOR
+8A36  1281A0       lcall TOR
+8A39  1281A0       lcall TOR
+8A3C  31C7         acall DABS
+8A3E  1281CF       lcall RFETCH
+8A41  3184         acall ABS
+8A43  128576       lcall UMSLASHMOD
+8A46  12814E       lcall SWOP
+8A49  1281B4       lcall RFROM
+8A4C  3171         acall QNEGATE
+8A4E  12814E       lcall SWOP
+8A51  1281B4       lcall RFROM
+8A54  128417       lcall ZEROLESS
+8A57  12845B       lcall zerosense
+8A5A  601A         jz fmmod1
+8A5C  128341       lcall NEGATE
+8A5F  12816D       lcall OVER
+8A62  12845B       lcall zerosense
+8A65  600F         jz fmmod1
+8A67  1281CF       lcall RFETCH
+8A6A  128187       lcall ROT
+8A6D  1282DD       lcall MINUS
+8A70  12814E       lcall SWOP
+8A73  128357       lcall ONEMINUS
+8A76  1281B4       fmmod1: lcall RFROM
+8A79  12813D       lcall DROP
+8A7C  22           ret
+                   
+                   ;C *      n1 n2 -- n3             signed multiply
+                   ;   M* DROP ;
+8A7D  248A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8A7F  00012A       DB 0,1,'*'
+8A82  31D2         STAR: acall MSTAR
+8A84  02813D       ljmp DROP
+                   
+                   ;C /MOD   n1 n2 -- n3 n4     signed divide/rem'dr
+                   ;   >R S>D R> FM/MOD ;
+8A87  808A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8A89  00042F4D..   DB 0,4,'/MOD'
+8A8F  1281A0       SLASHMOD: lcall TOR
+8A92  3160         acall STOD
+8A94  1281B4       lcall RFROM
+8A97  412B         ajmp FMSLASHMOD
+                   
+                   ;C /      n1 n2 -- n3               signed divide
+                   ;   /MOD nip ;
+8A99  8A8A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8A9B  00012F       DB 0,1,'/'
+8A9E  518F         SLASH: acall SLASHMOD
+8AA0  028232       ljmp NIP
+                   
+                   ;C MOD    n1 n2 -- n3            signed remainder
+                   ;   /MOD DROP ;
+8AA3  9C8A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8AA5  00034D4F..   DB 0,3,'MOD'
+8AAA  518F         MOD: acall SLASHMOD
+8AAC  02813D       ljmp DROP
+                   
+                   ;C */MOD  n1 n2 n3 -- n4 n5    n1*n2/n3, rem&quot
+                   ;   >R M* R> FM/MOD ;
+8AAF  A68A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8AB1  00052A2F..   DB 0,5,'*/MOD'
+8AB8  1281A0       SSMOD: lcall TOR
+8ABB  31D2         acall MSTAR
+8ABD  1281B4       lcall RFROM
+8AC0  412B         ajmp FMSLASHMOD
+                   
+                   ;C */     n1 n2 n3 -- n4                 n1*n2/n3
+                   ;   */MOD nip ;
+8AC2  B28A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8AC4  00022A2F     DB 0,2,'*/'
+8AC8  51B8         STARSLASH: acall SSMOD
+8ACA  028232       ljmp NIP
+                   
+                   ;C MAX    n1 n2 -- n3              signed maximum
+                   ;   2DUP < IF SWAP THEN DROP ;
+8ACD  C58A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8ACF  00034D41..   DB 0,3,'MAX'
+8AD4  713C         MAX: acall TWODUP
+8AD6  12842A       lcall LESS
+8AD9  12845B       lcall zerosense
+8ADC  6003         jz max1
+8ADE  12814E       lcall SWOP
+8AE1  02813D       max1: ljmp DROP
+                   
+                   ;C MIN    n1 n2 -- n3              signed minimum
+                   ;   2DUP > IF SWAP THEN DROP ;
+8AE4  D08A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8AE6  00034D49..   DB 0,3,'MIN'
+8AEB  713C         MIN: acall TWODUP
+8AED  128438       lcall GREATER
+8AF0  12845B       lcall zerosense
+8AF3  6003         jz min1
+8AF5  12814E       lcall SWOP
+8AF8  02813D       min1: ljmp DROP
+                   
+                   ; DOUBLE OPERATORS ==============================
+                   
+                   ;C 2@    a-addr -- x1 x2            fetch 2 cells
+                   ;   DUP CELL+ @ SWAP @ ;
+                   ;   the lower address will appear on top of stack
+8AFB  E78A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8AFD  00023240     DB 0,2,'2@'
+8B01  12811D       TWOFETCH: lcall DUP
+8B04  128765       lcall CELLPLUS
+8B07  128260       lcall FETCH
+8B0A  12814E       lcall SWOP
+8B0D  028260       ljmp FETCH
+                   
+                   ;C 2!    x1 x2 a-addr --            store 2 cells
+                   ;   SWAP OVER ! CELL+ ! ;
+                   ;   the top of stack is stored at the lower adrs
+8B10  FE8A         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B12  00023221     DB 0,2,'2!'
+8B16  12814E       TWOSTORE: lcall SWOP
+8B19  12816D       lcall OVER
+8B1C  128246       lcall STORE
+8B1F  128765       lcall CELLPLUS
+8B22  028246       ljmp STORE
+                   
+                   ;C 2DROP  x1 x2 --                   drop 2 cells
+                   ;   DROP DROP ;
+8B25  138B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B27  00053244..   DB 0,5,'2DROP'
+8B2E  12813D       TWODROP: lcall DROP
+8B31  02813D       ljmp DROP
+                   
+                   ;C 2DUP   x1 x2 -- x1 x2 x1 x2    dup top 2 cells
+                   ;   OVER OVER ;
+8B34  288B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B36  00043244..   DB 0,4,'2DUP'
+8B3C  12816D       TWODUP: lcall OVER
+8B3F  02816D       ljmp OVER
+                   
+                   ;C 2SWAP  x1 x2 x3 x4 -- x3 x4 x1 x2  per diagram
+                   ;   ROT >R ROT R> ;
+8B42  378B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B44  00053253..   DB 0,5,'2SWAP'
+8B4B  128187       TWOSWAP: lcall ROT
+8B4E  1281A0       lcall TOR
+8B51  128187       lcall ROT
+8B54  1281B4       lcall RFROM  ; can't ljmp RFROM!
+8B57  22           ret
+                   
+                   ;C 2OVER  x1 x2 x3 x4 -- x1 x2 x3 x4 x1 x2
+                   ;   >R >R 2DUP R> R> 2SWAP ;
+8B58  458B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B5A  0005324F..   DB 0,5,'2OVER'
+8B61  1281A0       TWOOVER: lcall TOR
+8B64  1281A0       lcall TOR
+8B67  713C         acall TWODUP
+8B69  1281B4       lcall RFROM
+8B6C  1281B4       lcall RFROM
+8B6F  614B         ajmp TWOSWAP
+                   
+                   ; INPUT/OUTPUT ==================================
+                   
+                   ;C COUNT   c-addr1 -- c-addr2 u  counted->adr/len
+                   ;   DUP CHAR+ SWAP C@ ;
+8B71  5B8B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B73  0005434F..   DB 0,5,'COUNT'
+8B7A  12811D       COUNT: lcall DUP
+8B7D  12877C       lcall CHARPLUS
+8B80  12814E       lcall SWOP
+8B83  02826F       ljmp CFETCH
+                   
+                   ;C CR      --                      output newline
+                   ;   0D EMIT 0A EMIT ;
+8B86  748B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B88  00024352     DB 0,2,'CR'
+8B8C  128072       CR: lcall lit
+8B8F  0D00         DB LOW(0x0d), HIGH(0x0d)
+8B91  12802A       lcall EMIT
+8B94  128072       lcall lit
+8B97  0A00         DB LOW(0x0a), HIGH(0x0a)
+8B99  02802A       ljmp EMIT
+                   
+                   ;C SPACE   --                      output a space
+                   ;   BL EMIT ;
+8B9C  898B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8B9E  00055350..   DB 0,5,'SPACE'
+8BA5  12885D       SPACE: lcall BL
+8BA8  02802A       ljmp EMIT
+                   
+                   ;C SPACES   n --                  output n spaces
+                   ;   BEGIN DUP WHILE SPACE 1- REPEAT DROP ;
+8BAB  9F8B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8BAD  00065350..   DB 0,6,'SPACES'
+                   SPACES:
+8BB5  12811D       SPCS1: lcall DUP
+8BB8  12845B       lcall zerosense
+8BBB  6007         jz SPCS2
+8BBD  71A5         acall SPACE
+8BBF  128357       lcall ONEMINUS
+8BC2  80F1         sjmp SPCS1
+8BC4  02813D       SPCS2: ljmp DROP
+                   
+                   ;Z umin     u1 u2 -- u           unsigned minimum
+                   ;   2DUP U> IF SWAP THEN DROP ;
+8BC7  AE8B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8BC9  0004554D..   DB 0,4,'UMIN'
+8BCF  713C         UMIN: acall TWODUP
+8BD1  12844C       lcall UGREATER
+8BD4  12845B       lcall zerosense
+8BD7  6003         jz UMIN1
+8BD9  12814E       lcall SWOP
+8BDC  02813D       UMIN1: ljmp DROP
+                   
+                   ;Z umax    u1 u2 -- u            unsigned maximum
+                   ;   2DUP U< IF SWAP THEN DROP ;
+8BDF  CA8B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8BE1  0004554D..   DB 0,4,'UMAX'
+8BE7  713C         UMAX: acall TWODUP
+8BE9  128442       lcall ULESS
+8BEC  12845B       lcall zerosense
+8BEF  6003         jz UMAX1
+8BF1  12814E       lcall SWOP
+8BF4  02813D       UMAX1: ljmp DROP
+                   
+                   ;C ACCEPT  c-addr +n -- +n'  get line from term'l
+                   ;   OVER + 1- OVER      -- sa ea a
+                   ;   BEGIN KEY           -- sa ea a c
+                   ;   DUP 0D <> WHILE
+                   ;       DUP EMIT        -- sa ea a c
+                   ;       DUP 8 = IF  DROP 1-    >R OVER R> UMAX
+                   ;             ELSE  OVER C! 1+ OVER UMIN
+                   ;       THEN            -- sa ea a
+                   ;   REPEAT              -- sa ea a c
+                   ;   DROP NIP SWAP - ;
+8BF7  E28B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8BF9  00064143..   DB 0,6,'ACCEPT'
+8C01  12816D       ACCEPT: lcall OVER
+8C04  1282AC       lcall PLUS
+8C07  128357       lcall ONEMINUS
+8C0A  12816D       lcall OVER
+8C0D  12803B       ACC1: lcall KEY
+8C10  12811D       lcall DUP
+8C13  128072       lcall LIT
+8C16  0D00         DB LOW(0x0D), HIGH(0x0D)
+8C18  1283F9       lcall NOTEQUAL
+8C1B  12845B       lcall zerosense
+8C1E  6039         jz ACC5
+8C20  12811D       lcall DUP
+8C23  12802A       lcall EMIT
+8C26  12811D       lcall DUP
+8C29  128072       lcall LIT
+8C2C  0800         DB LOW(8), HIGH(8)
+8C2E  128421       lcall EQUAL
+8C31  12845B       lcall zerosense
+8C34  6013         jz ACC3
+8C36  12813D       lcall DROP
+8C39  128357       lcall ONEMINUS
+8C3C  1281A0       lcall TOR
+8C3F  12816D       lcall OVER
+8C42  1281B4       lcall RFROM
+8C45  71E7         acall UMAX
+8C47  800E         sjmp ACC4
+8C49  12816D       ACC3: lcall OVER
+8C4C  128255       lcall CSTORE
+8C4F  12834F       lcall ONEPLUS
+8C52  12816D       lcall OVER
+8C55  71CF         acall UMIN
+8C57  80B4         ACC4: sjmp ACC1
+8C59  12813D       ACC5: lcall DROP
+8C5C  128232       lcall NIP
+8C5F  12814E       lcall SWOP
+8C62  0282DD       ljmp MINUS
+                   
+                   ;C TYPE    c-addr +n --       type line to term'l
+                   ;   ?DUP IF
+                   ;     OVER + SWAP DO I C@ EMIT LOOP
+                   ;   ELSE DROP THEN ;
+8C65  FA8B         DB LOW(link), HIGH(link)
+                   link SET $+1
+8C67  00045459..   DB 0,4,'TYPE'
+8C6D  12812E       TYPE: lcall QDUP
+8C70  12845B       lcall zerosense
+8C73  601F         jz TYP4
+8C75  12816D       lcall OVER
+8C78  1282AC       lcall PLUS
+8C7B  12814E       lcall SWOP
+8C7E  1284A7       lcall XDO
+8C81  1284D2       TYP3: lcall II
+8C84  12826F       lcall CFETCH
+8C87  12802A       lcall EMIT
+8C8A  128471       lcall loopsense
+8C8D  60F2         jz TYP3
+8C8F  12851B       lcall UNLOOP
+8C92  8003         sjmp TYP5
+8C94  12813D       TYP4: lcall DROP
+8C97  22           TYP5: ret
+                   
+                   ;Z (IS")    -- c-addr u      run-time code for S"
+                   ;   R> ICOUNT 2DUP + ALIGNED >R  ;
+                   ; Harvard model, for string stored in Code space
+                   ; e.g. as used by ."
+8C98  688C         DB LOW(link), HIGH(link)
+                   link SET $+1
+8C9A  00052849..   DB 0,5,'(IS',0x22,')'
+8CA1  1281B4       XISQUOTE: lcall RFROM
+8CA4  B140         acall ICOUNT
+8CA6  713C         acall TWODUP
+8CA8  1282AC       lcall PLUS
+                   ; lcall ALIGNED
+8CAB  1281A0       lcall TOR  ; do NOT ljmp TOR!
+8CAE  22           ret
+                   
+                   ;Z (S")    -- c-addr u       run-time code for S"
+                   ;   R@ I@                     get Data address
+                   ;   R> CELL+ DUP IC@ CHAR+    -- Dadr Radr+2 n+1
+                   ;   2DUP + ALIGNED >R         -- Dadr Iadr n+1
+                   ;   >R OVER R> I>D            -- Dadr
+                   ;   COUNT ;
+                   ; Harvard model, for string stored in Code space
+                   ; which is copied to Data space.
+8CAF  9B8C         DB LOW(link), HIGH(link)
+                   link SET $+1
+8CB1  00042853..   DB 0,4,'(S',0x22,')'
+8CB7  1281CF       XSQUOTE: lcall RFETCH
+8CBA  12828D       lcall IFETCH
+8CBD  1281B4       lcall RFROM
+8CC0  128765       lcall CELLPLUS
+8CC3  12811D       lcall DUP
+8CC6  12829F       lcall ICFETCH
+8CC9  12877C       lcall CHARPLUS
+8CCC  713C         acall TWODUP
+8CCE  1282AC       lcall PLUS
+                   ; lcall ALIGNED
+8CD1  1281A0       lcall TOR
+8CD4  1281A0       lcall TOR
+8CD7  12816D       lcall OVER
+8CDA  1281B4       lcall RFROM
+8CDD  1285EE       lcall ITOD
+8CE0  617A         ajmp COUNT
+                   
+                   ;C IS"      --            compile in-line string
+                   ;   COMPILE (IS")  [ HEX ]
+                   ;   22 IWORD
+                   ;   IC@ 1+ ALIGNED IALLOT ; IMMEDIATE
+                   ; Harvard model: string is stored in Code space
+8CE2  B28C         DB LOW(link), HIGH(link)
+                   link SET $+1
+8CE4  01034953..   DB IMMED,3,'IS',0x22
+8CE9  128072       ISQUOTE: lcall LIT
+8CEC  A18C         DB LOW(XISQUOTE), HIGH(XISQUOTE)
+8CEE  1287A2       lcall COMMAXT
+8CF1  128072       lcall LIT
+8CF4  2200         DB LOW(0x22), HIGH(0x22)
+8CF6  B189         acall IWORD
+8CF8  12829F       lcall ICFETCH
+8CFB  12834F       lcall ONEPLUS
+                   ; lcall ALIGNED
+8CFE  E13C         ajmp IALLOT
+                   
+                   ;C S"       --             compile in-line string
+                   ;   COMPILE (S")  [ HEX ]
+                   ;   HERE I,                     data address
+                   ;   22 IWORD
+                   ;   IC@ 1+ ALIGNED
+                   ;   DUP ALLOT IALLOT ; IMMEDIATE
+                   ; Harvard model: string is stored in Code space
+8D00  E58C         DB LOW(link), HIGH(link)
+                   link SET $+1
+8D02  01025322     DB IMMED,2,'S',0x22
+8D06  128072       SQUOTE: lcall LIT
+8D09  B78C         DB LOW(XSQUOTE), HIGH(XSQUOTE)
+8D0B  1287A2       lcall COMMAXT
+8D0E  D1ED         acall HERE
+8D10  F147         acall ICOMMA
+8D12  128072       lcall LIT
+8D15  2200         DB LOW(0x22), HIGH(0x22)
+8D17  B189         acall IWORD
+8D19  12829F       lcall ICFETCH
+8D1C  12834F       lcall ONEPLUS
+                   ; lcall ALIGNED
+8D1F  12811D       lcall DUP
+8D22  D1FB         acall ALLOT
+8D24  E13C         ajmp IALLOT
+                   
+                   ;C ."       --            compile string to print
+                   ;   POSTPONE IS"  POSTPONE ITYPE ; IMMEDIATE
+8D26  038D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8D28  01022E22     DB IMMED,2,'.',0x22
+8D2C  91E9         DOTQUOTE: acall ISQUOTE
+8D2E  128072       lcall LIT
+8D31  558D         DB LOW(ITYPE), HIGH(ITYPE)
+8D33  0287A2       ljmp COMMAXT
+                   
+                   ;Z ICOUNT  c-addr1 -- c-addr2 u  counted->adr/len
+                   ;   DUP CHAR+ SWAP IC@ ;          from Code space
+8D36  298D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8D38  00064943..   DB 0,6,'ICOUNT'
+8D40  12811D       ICOUNT: lcall DUP
+8D43  12877C       lcall CHARPLUS
+8D46  12814E       lcall SWOP
+8D49  02829F       ljmp ICFETCH
+                   
+                   ;Z ITYPE   c-addr +n --       type line to term'l
+                   ;   ?DUP IF                       from Code space
+                   ;     OVER + SWAP DO I IC@ EMIT LOOP
+                   ;   ELSE DROP THEN ;
+8D4C  398D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8D4E  00054954..   DB 0,5,'ITYPE'
+8D55  12812E       ITYPE: lcall QDUP
+8D58  12845B       lcall zerosense
+8D5B  601F         jz ITYP4
+8D5D  12816D       lcall OVER
+8D60  1282AC       lcall PLUS
+8D63  12814E       lcall SWOP
+8D66  1284A7       lcall XDO
+8D69  1284D2       ITYP3: lcall II
+8D6C  12829F       lcall ICFETCH
+8D6F  12802A       lcall EMIT
+8D72  128471       lcall loopsense
+8D75  60F2         jz ITYP3
+8D77  12851B       lcall UNLOOP
+8D7A  8003         sjmp ITYP5
+8D7C  12813D       ITYP4: lcall DROP
+8D7F  22           ITYP5: ret
+                   
+                   
+                   ;Z IWORD     c -- c-addr       WORD to Code space
+                   ;   WORD
+                   ;   IHERE TUCK OVER C@ CHAR+ D->I ;
+8D80  4F8D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8D82  00054957..   DB 0,5,'IWORD'
+8D89  128FB3       IWORD: lcall XWORD
+8D8C  F12D         acall IHERE
+8D8E  12823D       lcall TUCK
+8D91  12816D       lcall OVER
+8D94  12826F       lcall CFETCH
+8D97  12877C       lcall CHARPLUS
+8D9A  02861A       ljmp DTOI
+                   
+                   ; NUMERIC OUTPUT ================================
+                   ; Numeric conversion is done l.s.digit first, so
+                   ; the output buffer is built backwards in memory.
+                   
+                   ; Some double-precision arithmetic operators are
+                   ; needed to implement ANSI numeric conversion.
+                   
+                   ;Z UD/MOD   ud1 u2 -- u3 ud4     32/16->32 divide
+                   ;   >R 0 R@ UM/MOD  ROT ROT R> UM/MOD ROT ;
+8D9D  838D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8D9F  00065544..   DB 0,6,'UD/MOD'
+8DA7  1281A0       UDSLASHMOD: lcall TOR
+8DAA  128072       lcall LIT
+8DAD  0000         DB LOW(0), HIGH(0)
+8DAF  1281CF       lcall RFETCH
+8DB2  128576       lcall UMSLASHMOD
+8DB5  128187       lcall ROT
+8DB8  128187       lcall ROT
+8DBB  1281B4       lcall RFROM
+8DBE  128576       lcall UMSLASHMOD
+8DC1  028187       ljmp ROT
+                   
+                   ;Z UD*      ud1 d2 -- ud3      32*16->32 multiply
+                   ;   DUP >R UM* DROP  SWAP R> UM* ROT + ;
+8DC4  A08D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8DC6  00035544..   DB 0,3,'UD*'
+8DCB  12811D       UDSTAR: lcall DUP
+8DCE  1281A0       lcall TOR
+8DD1  128533       lcall UMSTAR
+8DD4  12813D       lcall DROP
+8DD7  12814E       lcall SWOP
+8DDA  1281B4       lcall RFROM
+8DDD  128533       lcall UMSTAR
+8DE0  128187       lcall ROT
+8DE3  0282AC       ljmp PLUS
+                   
+                   ;C HOLD  char --        add char to output string
+                   ;   -1 HP +!  HP @ C! ;
+8DE6  C78D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8DE8  0004484F..   DB 0,4,'HOLD'
+8DEE  128072       HOLD: lcall LIT
+8DF1  FFFF         DB LOW(-1), HIGH(-1)
+8DF3  11E0         acall HP
+8DF5  1283E4       lcall PLUSSTORE
+8DF8  11E0         acall HP
+8DFA  128260       lcall FETCH
+8DFD  028255       ljmp CSTORE
+                   
+                   ;C <#    --              begin numeric conversion
+                   ;   PAD HP ! ;          (initialize Hold Pointer)
+8E00  E98D         DB LOW(link), HIGH(link)
+                   link SET $+1
+8E02  00023C23     DB 0,2,'<#'
+8E06  310E         LESSNUM: acall PAD
+8E08  11E0         acall HP
+8E0A  028246       ljmp STORE
+                   
+                   ;Z >digit   n -- c            convert to 0..9A..Z
+                   ;   [ HEX ] DUP 9 > 7 AND + 30 + ;
+8E0D  038E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8E0F  00063E44..   DB 0,6,'>DIGIT'
+8E17  12811D       TODIGIT: lcall DUP
+8E1A  128072       lcall LIT
+8E1D  0900         DB LOW(9), HIGH(9)
+8E1F  128438       lcall GREATER
+8E22  128072       lcall LIT
+8E25  0700         DB LOW(7), HIGH(7)
+8E27  1282F2       lcall AND
+8E2A  1282AC       lcall PLUS
+8E2D  128072       lcall LIT
+8E30  3000         DB LOW(0x30), HIGH(0x30)
+8E32  0282AC       ljmp PLUS
+                   
+                   ;C #     ud1 -- ud2     convert 1 digit of output
+                   ;   BASE @ UD/MOD ROT >digit HOLD ;
+8E35  108E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8E37  000123       DB 0,1,'#'
+8E3A  119D         NUM: acall BASE
+8E3C  128260       lcall FETCH
+8E3F  B1A7         acall UDSLASHMOD
+8E41  128187       lcall ROT
+8E44  D117         acall TODIGIT
+8E46  80A6         sjmp HOLD
+                   
+                   ;C #S    ud1 -- ud2      convert remaining digits
+                   ;   BEGIN # 2DUP OR 0= UNTIL ;
+8E48  388E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8E4A  00022353     DB 0,2,'#S'
+                   NUMS:
+                   NUMS1:
+8E4E  D13A         acall NUM
+8E50  713C         acall TWODUP
+8E52  128305       lcall OR
+8E55  128403       lcall ZEROEQUAL
+8E58  12845B       lcall zerosense
+8E5B  60F1         jz NUMS1
+8E5D  22           ret
+                   
+                   ;C #>    ud1 -- c-addr u    end conv., get string
+                   ;   2DROP HP @ PAD OVER - ;
+8E5E  4B8E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8E60  0002233E     DB 0,2,'#>'
+8E64  712E         NUMGREATER: acall TWODROP
+8E66  11E0         acall HP
+8E68  128260       lcall FETCH
+8E6B  310E         acall PAD
+8E6D  12816D       lcall OVER
+8E70  0282DD       ljmp MINUS
+                   
+                   ;C SIGN  n --               add minus sign if n<0
+                   ;   0< IF 2D HOLD THEN ;
+8E73  618E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8E75  00045349..   DB 0,4,'SIGN'
+8E7B  128417       SIGN: lcall ZEROLESS
+8E7E  12845B       lcall zerosense
+8E81  6007         jz SIGN1
+8E83  128072       lcall LIT
+8E86  2D00         DB LOW(0x2D), HIGH(0x2D)
+8E88  B1EE         acall HOLD
+8E8A  22           SIGN1: ret
+                   
+                   ;C U.    u --                  display u unsigned
+                   ;   <# 0 #S #> TYPE SPACE ;
+8E8B  768E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8E8D  0002552E     DB 0,2,'U.'
+8E91  D106         UDOT: acall LESSNUM
+8E93  128072       lcall LIT
+8E96  0000         DB LOW(0), HIGH(0)
+8E98  D14E         acall NUMS
+8E9A  D164         acall NUMGREATER
+8E9C  916D         acall TYPE
+8E9E  61A5         ajmp SPACE
+                   
+                   ;C .     n --                    display n signed
+                   ;   <# DUP ABS 0 #S ROT SIGN #> TYPE SPACE ;
+8EA0  8E8E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8EA2  00012E       DB 0,1,'.'
+8EA5  D106         DOT: acall LESSNUM
+8EA7  12811D       lcall DUP
+8EAA  128984       lcall ABS
+8EAD  128072       lcall LIT
+8EB0  0000         DB LOW(0), HIGH(0)
+8EB2  D14E         acall NUMS
+8EB4  128187       lcall ROT
+8EB7  D17B         acall SIGN
+8EB9  D164         acall NUMGREATER
+8EBB  916D         acall TYPE
+8EBD  61A5         ajmp SPACE
+                   
+                   ;C DECIMAL  --         set number base to decimal
+                   ;   10 BASE ! ;
+8EBF  A38E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8EC1  00074445..   DB 0,7,'DECIMAL'
+8ECA  128072       DECIMAL: lcall LIT
+8ECD  0A00         DB LOW(10), HIGH(10)
+8ECF  119D         acall BASE
+8ED1  028246       ljmp STORE
+                   
+                   ;X HEX     --              set number base to hex
+                   ;   16 BASE ! ;
+8ED4  C28E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8ED6  00034845..   DB 0,3,'HEX'
+8EDB  128072       HEX: lcall LIT
+8EDE  1000         DB LOW(16), HIGH(16)
+8EE0  119D         acall BASE
+8EE2  028246       ljmp STORE
+                   
+                   ; DICTIONARY MANAGEMENT =========================
+                   
+                   ;C HERE    -- addr         returns dictionary ptr
+                   ;   DP @ ;
+8EE5  D78E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8EE7  00044845..   DB 0,4,'HERE'
+8EED  11B6         HERE: acall DP
+8EEF  028260       ljmp FETCH
+                   
+                   ;C ALLOT   n --          allocate n bytes in dict
+                   ;   DP +! ;
+8EF2  E88E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8EF4  0005414C..   DB 0,5,'ALLOT'
+8EFB  11B6         ALLOT: acall DP
+8EFD  0283E4       ljmp PLUSSTORE
+                   
+                   ;C ,    x --                  append cell to dict
+                   ;   HERE ! 1 CELLS ALLOT ;
+8F00  F58E         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F02  00012C       DB 0,1,','
+8F05  D1ED         COMMA: acall HERE
+8F07  128246       lcall STORE
+8F0A  128072       lcall lit
+8F0D  0200         DB LOW(2), HIGH(2)
+8F0F  C1FB         ajmp ALLOT
+                   
+                   ;C C,   char --               append char to dict
+                   ;   HERE C! 1 CHARS ALLOT ;
+8F11  038F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F13  0002432C     DB 0,2,'C,'
+8F17  D1ED         CCOMMA: acall HERE
+8F19  128255       lcall CSTORE
+8F1C  128072       lcall lit
+8F1F  0100         DB LOW(1), HIGH(1)
+8F21  028EFB       ljmp ALLOT
+                   
+                   ; The following additional words support the
+                   ; "Harvard" model, with separate address spaces
+                   ; for Instructions (Code) and Data.  ANSI
+                   ; requires DP to manage the Data space, so a
+                   ; separate Instruction Dictionary Pointer, IDP,
+                   ; is added to manage the Code space.  Also added:
+                   ;   I@ IC@ I! IC!        (in the primitives)
+                   ;   IHERE IALLOT I, IC,
+                   ;   ITYPE ICOUNT WORD>I
+                   ; It should be possible to convert the Harvard
+                   ; implementation to a combined-code-and-data
+                   ; system, by equating these words to their
+                   ; Data-space counterparts.
+                   
+                   ;Z IHERE    -- addr    return Code dictionary ptr
+                   ;   IDP @ ;
+8F24  148F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F26  00054948..   DB 0,5,'IHERE'
+8F2D  11F7         IHERE: acall IDP
+8F2F  028260       ljmp FETCH
+                   
+                   ;Z IALLOT   n --    allocate n bytes in Code dict
+                   ;   IDP +! ;
+8F32  278F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F34  00064941..   DB 0,6,'IALLOT'
+8F3C  11F7         IALLOT: acall IDP
+8F3E  0283E4       ljmp PLUSSTORE
+                   
+                   ;Z I,   x --             append cell to Code dict
+                   ;   IHERE I! 1 CELLS IALLOT ;
+8F41  358F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F43  0002492C     DB 0,2,'I,'
+8F47  F12D         ICOMMA: acall IHERE
+8F49  12827C       lcall ISTORE
+8F4C  128072       lcall lit
+8F4F  0200         DB LOW(2), HIGH(2)
+8F51  80E9         sjmp IALLOT
+                   
+                   ;Z IC,  x --             append char to Code dict
+                   ;   IHERE IC! 1 CHARS IALLOT ;
+8F53  448F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F55  00034943..   DB 0,3,'IC,'
+8F5A  F12D         ICCOMMA: acall IHERE
+8F5C  128285       lcall ICSTORE
+8F5F  128072       lcall lit
+8F62  0100         DB LOW(1), HIGH(1)
+8F64  80D6         sjmp IALLOT
+                   
+                   ; INTERPRETER ===================================
+                   ; Note that NFA>LFA, NFA>CFA, IMMED?, and FIND
+                   ; are dependent on the structure of the Forth
+                   ; header.  This may be common across many CPUs,
+                   ; or it may be different.
+                   
+                   ;C SOURCE   -- adr n         current input buffer
+                   ;   'SOURCE 2@ ;        length is at lower adrs
+8F66  568F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F68  0006534F..   DB 0,6,'SOURCE'
+8F70  11C6         SOURCE: acall TICKSOURCE
+8F72  6101         ajmp TWOFETCH
+                   
+                   ;X /STRING  a u n -- a+n u-n          trim string
+                   ;   ROT OVER + ROT ROT - ;
+8F74  698F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F76  00072F53..   DB 0,7,'/STRING'
+8F7F  128187       SLASHSTRING: lcall ROT
+8F82  12816D       lcall OVER
+8F85  1282AC       lcall PLUS
+8F88  128187       lcall ROT
+8F8B  128187       lcall ROT
+8F8E  0282DD       ljmp MINUS
+                   
+                   ;Z >counted  src n dst --     copy to counted str
+                   ;   2DUP C! CHAR+ SWAP CMOVE ;
+8F91  778F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8F93  00083E43..   DB 0,8,'>COUNTED'
+8F9D  713C         TOCOUNTED: acall TWODUP
+8F9F  128255       lcall CSTORE
+8FA2  12877C       lcall CHARPLUS
+8FA5  12814E       lcall SWOP
+8FA8  028625       ljmp CMOVE
+                   
+                   ;C WORD   char -- c-addr n   word delim'd by char
+                   ;   DUP  SOURCE >IN @ /STRING   -- c c adr n
+                   ;   DUP >R   ROT SKIP           -- c adr' n'
+                   ;   OVER >R  ROT SCAN           -- adr" n"
+                   ;   DUP IF CHAR- THEN        skip trailing delim.
+                   ;   R> R> ROT -   >IN +!        update >IN offset
+                   ;   TUCK -                      -- adr' N
+                   ;   HERE >counted               --
+                   ;   HERE                        -- a
+                   ;   BL OVER COUNT + C! ;    append trailing blank
+8FAB  948F         DB LOW(link), HIGH(link)
+                   link SET $+1
+8FAD  0004574F..   DB 0,4,'WORD'
+8FB3  12811D       XWORD: lcall DUP
+8FB6  F170         acall SOURCE
+8FB8  1190         acall TOIN
+8FBA  128260       lcall FETCH
+8FBD  F17F         acall SLASHSTRING
+8FBF  12811D       lcall DUP
+8FC2  1281A0       lcall TOR
+8FC5  128187       lcall ROT
+8FC8  12868D       lcall XSKIP
+8FCB  12816D       lcall OVER
+8FCE  1281A0       lcall TOR
+8FD1  128187       lcall ROT
+8FD4  1286C0       lcall SCAN
+8FD7  12811D       lcall DUP
+8FDA  12845B       lcall zerosense
+8FDD  6003         jz WORD1
+8FDF  128357       lcall ONEMINUS  ; char-
+8FE2  1281B4       WORD1: lcall RFROM
+8FE5  1281B4       lcall RFROM
+8FE8  128187       lcall ROT
+8FEB  1282DD       lcall MINUS
+8FEE  128890       lcall TOIN
+8FF1  1283E4       lcall PLUSSTORE
+8FF4  12823D       lcall TUCK
+8FF7  1282DD       lcall MINUS
+8FFA  128EED       lcall HERE
+8FFD  128F9D       lcall TOCOUNTED
+9000  128EED       lcall HERE
+9003  12885D       lcall BL
+9006  12816D       lcall OVER
+9009  128B7A       lcall COUNT
+900C  1282AC       lcall PLUS
+900F  028255       ljmp CSTORE
+                   
+                   ; ***
+                   ; This is approximately the end of the second 2K
+                   ; block.  CALLs and JMPs crossing this boundary
+                   ; must use the Long form.
+                   ; ***
+                   
+                   ;Z NFA>LFA   nfa -- lfa    name adr -> link field
+                   ;   3 - ;
+9012  AE8F         DB LOW(link), HIGH(link)
+                   link SET $+1
+9014  00074E46..   DB 0,7,'NFA>LFA'
+901D  128072       NFATOLFA: lcall LIT
+9020  0300         DB LOW(3), HIGH(3)
+9022  0282DD       ljmp MINUS
+                   
+                   ;Z NFA>CFA   nfa -- cfa    name adr -> code field
+                   ;   ICOUNT 7F AND + ;       mask off 'smudge' bit
+                   ; Harvard model.
+9025  1590         DB LOW(link), HIGH(link)
+                   link SET $+1
+9027  00074E46..   DB 0,7,'NFA>CFA'
+9030  128D40       NFATOCFA: lcall ICOUNT
+9033  128072       lcall LIT
+9036  7F00         DB LOW(0x07F), HIGH(0x07F)
+9038  1282F2       lcall AND
+903B  0282AC       ljmp PLUS
+                   
+                   ;Z IMMED?    nfa -- f        fetch immediate flag
+                   ;   1- IC@ ;                     nonzero if immed
+                   ; Harvard model.
+903E  2890         DB LOW(link), HIGH(link)
+                   link SET $+1
+9040  0006494D..   DB 0,6,'IMMED?'
+9048  128357       IMMEDQ: lcall ONEMINUS
+904B  02829F       ljmp ICFETCH
+                   
+                   ;C FIND   c-addr -- c-addr 0   if not found
+                   ;C                  xt  1      if immediate
+                   ;C                  xt -1      if "normal"
+                   ;   LATEST @ BEGIN             -- a nfa
+                   ;       2DUP OVER C@ CHAR+     -- a nfa a nfa n+1
+                   ;       N=                     -- a nfa f
+                   ;       DUP IF
+                   ;           DROP
+                   ;           NFA>LFA I@ DUP     -- a link link
+                   ;       THEN
+                   ;   0= UNTIL                   -- a nfa  OR  a 0
+                   ;   DUP IF
+                   ;       NIP DUP NFA>CFA        -- nfa xt
+                   ;       SWAP IMMED?            -- xt iflag
+                   ;       0= 1 OR                -- xt 1/-1
+                   ;   THEN ;
+904E  4190         DB LOW(link), HIGH(link)
+                   link SET $+1
+9050  00044649..   DB 0,4,'FIND'
+9056  1288D5       FIND: lcall LATEST
+9059  128260       lcall FETCH
+905C  128B3C       FIND1: lcall TWODUP
+905F  12816D       lcall OVER
+9062  12826F       lcall CFETCH
+9065  A3           inc dptr
+9066  1286F1       lcall NEQUAL
+9069  E582         mov a,dpl
+906B  600C         jz FIND2
+906D  12813D       lcall DROP
+9070  12901D       lcall NFATOLFA
+9073  12828D       lcall IFETCH
+9076  12811D       lcall DUP
+9079  128403       FIND2: lcall ZEROEQUAL
+907C  12845B       lcall zerosense
+907F  60DB         jz FIND1
+9081  12811D       lcall DUP
+9084  12845B       lcall zerosense
+9087  6018         jz FIND3
+9089  128232       lcall NIP
+908C  12811D       lcall DUP
+908F  1130         acall NFATOCFA
+9091  12814E       lcall SWOP
+9094  1148         acall IMMEDQ
+9096  128403       lcall ZEROEQUAL
+9099  128072       lcall LIT
+909C  0100         DB LOW(1), HIGH(1)
+909E  128305       lcall OR
+90A1  22           FIND3: ret
+                   
+                   ;C LITERAL  x --           append numeric literal
+                   ;   STATE @ IF ['] LIT ,XT I, THEN ; IMMEDIATE
+                   ; This tests STATE so that it can also be used
+                   ; interpretively.  (ANSI doesn't require this.)
+90A2  5190         DB LOW(link), HIGH(link)
+                   link SET $+1
+90A4  01074C49..   DB IMMED,7,'LITERAL'
+90AD  1288AB       LITERAL: lcall STATE
+90B0  128260       lcall FETCH
+90B3  12845B       lcall zerosense
+90B6  600B         jz LITER1
+90B8  128072       lcall LIT
+90BB  7280         DB LOW(LIT), HIGH(LIT)
+90BD  1287A2       lcall COMMAXT
+90C0  128F47       lcall ICOMMA
+90C3  22           LITER1: ret
+                   
+                   ;Z DIGIT?   c -- n -1   if c is a valid digit
+                   ;Z            -- x  0   otherwise
+                   ;   [ HEX ] DUP 39 > 100 AND +     silly looking
+                   ;   DUP 140 > 107 AND -   30 -     but it works!
+                   ;   DUP BASE @ U< ;
+90C4  A590         DB LOW(link), HIGH(link)
+                   link SET $+1
+90C6  00064449..   DB 0,6,'DIGIT?'
+90CE  12811D       DIGITQ: lcall DUP
+90D1  128072       lcall LIT
+90D4  3900         DB LOW(0x39), HIGH(0x39)
+90D6  128438       lcall GREATER
+90D9  128072       lcall LIT
+90DC  0001         DB LOW(0x100), HIGH(0x100)
+90DE  1282F2       lcall AND
+90E1  1282AC       lcall PLUS
+90E4  12811D       lcall DUP
+90E7  128072       lcall LIT
+90EA  4001         DB LOW(0x140), HIGH(0x140)
+90EC  128438       lcall GREATER
+90EF  128072       lcall LIT
+90F2  0701         DB LOW(0x107), HIGH(0x107)
+90F4  1282F2       lcall AND
+90F7  1282DD       lcall MINUS
+90FA  128072       lcall LIT
+90FD  3000         DB LOW(0x30), HIGH(0x30)
+90FF  1282DD       lcall MINUS
+9102  12811D       lcall DUP
+9105  12889D       lcall BASE
+9108  128260       lcall FETCH
+910B  028442       ljmp ULESS
+                   
+                   ;Z ?SIGN   adr n -- adr' n' f   get optional sign
+                   ;Z  advance adr/n if sign; return NZ if negative
+                   ;   OVER C@                 -- adr n c
+                   ;   2C - DUP ABS 1 = AND    -- +=-1, -=+1, else 0
+                   ;   DUP IF 1+               -- +=0, -=+2
+                   ;       >R 1 /STRING R>     -- adr' n' f
+                   ;   THEN ;
+910E  C790         DB LOW(link), HIGH(link)
+                   link SET $+1
+9110  00053F53..   DB 0,5,'?SIGN'
+9117  12816D       QSIGN: lcall OVER
+911A  12826F       lcall CFETCH
+911D  128072       lcall LIT
+9120  2C00         DB LOW(0x2C), HIGH(0x2C)
+9122  1282DD       lcall MINUS
+9125  12811D       lcall DUP
+9128  128984       lcall ABS
+912B  128072       lcall LIT
+912E  0100         DB LOW(0x1), HIGH(0x1)
+9130  128421       lcall EQUAL
+9133  1282F2       lcall AND
+9136  12811D       lcall DUP
+9139  12845B       lcall zerosense
+913C  6011         jz QSIGN1
+913E  12834F       lcall ONEPLUS
+9141  1281A0       lcall TOR
+9144  128072       lcall LIT
+9147  0100         DB LOW(0x1), HIGH(0x1)
+9149  128F7F       lcall SLASHSTRING
+914C  1281B4       lcall RFROM
+914F  22           QSIGN1: ret
+                   
+                   ;C >NUMBER  ud adr u -- ud' adr' u'
+                   ;C                       convert string to number
+                   ;   BEGIN
+                   ;   DUP WHILE
+                   ;       OVER C@ DIGIT?
+                   ;       0= IF DROP EXIT THEN
+                   ;       >R 2SWAP BASE @ UD*
+                   ;       R> M+ 2SWAP
+                   ;       1 /STRING
+                   ;   REPEAT ;
+9150  1191         DB LOW(link), HIGH(link)
+                   link SET $+1
+9152  00073E4E..   DB 0,7,'>NUMBER'
+                   TONUMBER:
+915B  12811D       TONUM1: lcall DUP
+915E  12845B       lcall zerosense
+9161  6036         jz TONUM3
+9163  12816D       lcall OVER
+9166  12826F       lcall CFETCH
+9169  1290CE       lcall DIGITQ
+916C  128403       lcall ZEROEQUAL
+916F  12845B       lcall zerosense
+9172  6003         jz TONUM2
+9174  02813D       ljmp DROP
+9177  1281A0       TONUM2: lcall TOR
+917A  128B4B       lcall TWOSWAP
+917D  12889D       lcall BASE
+9180  128260       lcall FETCH
+9183  128DCB       lcall UDSTAR
+9186  1281B4       lcall RFROM
+9189  1282BF       lcall MPLUS
+918C  128B4B       lcall TWOSWAP
+918F  128072       lcall LIT
+9192  0100         DB LOW(0x1), HIGH(0x1)
+9194  128F7F       lcall SLASHSTRING
+9197  80C2         sjmp TONUM1
+9199  22           TONUM3: ret
+                   
+                   ;Z ?NUMBER  c-addr -- n -1      string->number
+                   ;Z                 -- c-addr 0  if convert error
+                   ;   DUP  0 0 ROT COUNT      -- ca ud adr n
+                   ;   ?SIGN >R  >NUMBER       -- ca ud adr' n'
+                   ;   IF   R> 2DROP 2DROP 0   -- ca 0   (error)
+                   ;   ELSE 2DROP NIP R>
+                   ;       IF NEGATE THEN  -1  -- n -1   (ok)
+                   ;   THEN ;
+919A  5391         DB LOW(link), HIGH(link)
+                   link SET $+1
+919C  00073F4E..   DB 0,7,'?NUMBER'
+                   QNUMBER:
+91A5  12811D       lcall DUP
+91A8  128072       lcall LIT
+91AB  0000         DB LOW(0x0), HIGH(0x0)
+91AD  12811D       lcall DUP
+91B0  128187       lcall ROT
+91B3  128B7A       lcall COUNT
+91B6  129117       lcall QSIGN
+91B9  1281A0       lcall TOR
+91BC  12915B       lcall TONUMBER
+91BF  12845B       lcall zerosense
+91C2  6010         jz QNUM1
+91C4  1281B4       lcall RFROM
+91C7  128B2E       lcall TWODROP
+91CA  128B2E       lcall TWODROP
+91CD  128072       lcall LIT
+91D0  0000         DB LOW(0x0), HIGH(0x0)
+91D2  8016         sjmp QNUM3
+91D4  128B2E       QNUM1: lcall TWODROP
+91D7  128232       lcall NIP
+91DA  1281B4       lcall RFROM
+91DD  12845B       lcall zerosense
+91E0  6003         jz QNUM2
+91E2  128341       lcall NEGATE
+91E5  128072       QNUM2: lcall LIT
+91E8  FFFF         DB LOW(-1), HIGH(-1)
+91EA  22           QNUM3: ret
+                   
+                   ;Z INTERPRET    i*x c-addr u -- j*x
+                   ;Z                         interpret given buffer
+                   ; This is a common factor of EVALUATE and QUIT.
+                   ; ref. dpANS-6, 3.4 The Forth Text Interpreter
+                   ;   'SOURCE 2!  0 >IN !
+                   ;   BEGIN
+                   ;   BL WORD DUP C@ WHILE        -- textadr
+                   ;       FIND                    -- a 0/1/-1
+                   ;       ?DUP IF                 -- xt 1/-1
+                   ;           1+ STATE @ 0= OR    immed or interp?
+                   ;           IF EXECUTE ELSE ,XT THEN
+                   ;       ELSE                    -- textadr
+                   ;           ?NUMBER
+                   ;           IF POSTPONE LITERAL     converted ok
+                   ;           ELSE COUNT TYPE 3F EMIT CR ABORT  err
+                   ;           THEN
+                   ;       THEN
+                   ;   REPEAT DROP ;
+91EB  9D91         DB LOW(link), HIGH(link)
+                   link SET $+1
+91ED  0009494E..   DB 0,9,'INTERPRET'
+91F8  1288C6       INTERPRET: lcall TICKSOURCE
+91FB  128B16       lcall TWOSTORE
+91FE  128072       lcall LIT
+9201  0000         DB LOW(0x0), HIGH(0x0)
+9203  128890       lcall TOIN
+9206  128246       lcall STORE
+9209  12885D       INTER1: lcall BL
+920C  128FB3       lcall XWORD
+920F  12811D       lcall DUP
+9212  12826F       lcall CFETCH
+9215  12845B       lcall zerosense
+9218  604B         jz INTER9
+921A  129056       lcall FIND
+921D  12812E       lcall QDUP
+9220  12845B       lcall zerosense
+9223  601E         jz INTER4
+9225  12834F       lcall ONEPLUS
+9228  1288AB       lcall STATE
+922B  128260       lcall FETCH
+922E  128403       lcall ZEROEQUAL
+9231  128305       lcall OR
+9234  12845B       lcall zerosense
+9237  6005         jz INTER2
+9239  128099       lcall EXECUTE
+923C  8003         sjmp INTER3
+923E  1287A2       INTER2: lcall COMMAXT
+9241  8020         INTER3: sjmp INTER8
+9243  31A5         INTER4: acall QNUMBER
+9245  12845B       lcall zerosense
+9248  6005         jz INTER5
+924A  1290AD       lcall LITERAL
+924D  8014         sjmp INTER6
+924F  128B7A       INTER5: lcall COUNT
+9252  128C6D       lcall TYPE
+9255  128072       lcall LIT
+9258  3F00         DB LOW(0x3F), HIGH(0x3F)
+925A  12802A       lcall EMIT
+925D  128B8C       lcall CR
+9260  1292F8       lcall ABORT
+                   INTER6:
+9263  80A4         INTER8: sjmp INTER1
+9265  02813D       INTER9: ljmp DROP
+                   
+                   ;C EVALUATE  i*x c-addr u -- j*x  interprt string
+                   ;   'SOURCE 2@ >R >R  >IN @ >R
+                   ;   INTERPRET
+                   ;   R> >IN !  R> R> 'SOURCE 2! ;
+9268  EE91         DB LOW(link), HIGH(link)
+                   link SET $+1
+926A  00084556..   DB 0,8,'EVALUATE'
+9274  1288C6       EVALUATE: lcall TICKSOURCE
+9277  128B01       lcall TWOFETCH
+927A  1281A0       lcall TOR
+927D  1281A0       lcall TOR
+9280  128890       lcall TOIN
+9283  128260       lcall FETCH
+9286  1281A0       lcall TOR
+9289  31F8         acall INTERPRET
+928B  1281B4       lcall RFROM
+928E  128890       lcall TOIN
+9291  128246       lcall STORE
+9294  1281B4       lcall RFROM
+9297  1281B4       lcall RFROM
+929A  1288C6       lcall TICKSOURCE
+929D  028B16       ljmp TWOSTORE
+                   
+                   ;C QUIT     --    R: i*x --    interpret from kbd
+                   ;   L0 LP !  R0 RP!   0 STATE !
+                   ;   BEGIN
+                   ;       TIB DUP TIBSIZE ACCEPT  SPACE
+                   ;       INTERPRET
+                   ;       STATE @ 0= IF ." OK" THEN CR
+                   ;   AGAIN ;
+92A0  6B92         DB LOW(link), HIGH(link)
+                   link SET $+1
+92A2  00045155..   DB 0,4,'QUIT'
+92A8  128919       QUIT: lcall L0
+92AB  1288EB       lcall LP
+92AE  128246       lcall STORE
+92B1  128924       lcall RP0
+92B4  12821E       lcall RPSTORE
+92B7  128072       lcall LIT
+92BA  0000         DB LOW(0x0), HIGH(0x0)
+92BC  1288AB       lcall STATE
+92BF  128246       lcall STORE
+92C2  128879       QUIT1: lcall TIB
+92C5  12811D       lcall DUP
+92C8  12886D       lcall TIBSIZE
+92CB  128C01       lcall ACCEPT
+92CE  128BA5       lcall SPACE
+92D1  31F8         acall INTERPRET
+92D3  1288AB       lcall STATE
+92D6  128260       lcall FETCH
+92D9  128403       lcall ZEROEQUAL
+92DC  12845B       lcall zerosense
+92DF  6009         jz QUIT2
+92E1  128CA1       lcall XISQUOTE
+92E4  026F6B       DB 2,'ok'
+92E7  128D55       lcall ITYPE
+92EA  128B8C       QUIT2: lcall CR
+92ED  80D3         sjmp QUIT1
+                   
+                   ;C ABORT    i*x --   R: j*x --   clear stk & QUIT
+                   ;   S0 SP!  QUIT ;
+92EF  A392         DB LOW(link), HIGH(link)
+                   link SET $+1
+92F1  00054142..   DB 0,5,'ABORT'
+92F8  128902       ABORT: lcall S0
+92FB  1281FD       lcall SPSTORE
+92FE  80A8         sjmp QUIT  ; QUIT never returns
+                   
+                   ;Z ?ABORT   f c-addr u --       abort & print msg
+                   ;   ROT IF ITYPE ABORT THEN 2DROP ;
+9300  F292         DB LOW(link), HIGH(link)
+                   link SET $+1
+9302  00063F41..   DB 0,6,'?ABORT'
+930A  128187       QABORT: lcall ROT
+930D  12845B       lcall zerosense
+9310  6005         jz QABO1
+9312  128D55       lcall ITYPE
+9315  80E1         sjmp ABORT  ; ABORT never returns
+9317  028B2E       QABO1: ljmp TWODROP
+                   
+                   ;C ABORT"  i*x 0  -- i*x   R: j*x -- j*x  x1=0
+                   ;C         i*x x1 --       R: j*x --      x1<>0
+                   ;   POSTPONE IS" POSTPONE ?ABORT ; IMMEDIATE
+931A  0393         DB LOW(link), HIGH(link)
+                   link SET $+1
+931C  01064142..   DB IMMED,6,'ABORT',0x22
+9324  128CE9       ABORTQUOTE: lcall ISQUOTE
+9327  128072       lcall LIT
+932A  0A93         DB LOW(QABORT), HIGH(QABORT)
+932C  0287A2       ljmp COMMAXT
+                   
+                   ;C '    -- xt             find word in dictionary
+                   ;   BL WORD FIND
+                   ;   0= ABORT" ?" ;
+932F  1D93         DB LOW(link), HIGH(link)
+                   link SET $+1
+9331  000127       DB 0,1,0x27  ; 27h = '
+9334  12885D       TICK: lcall BL
+9337  128FB3       lcall XWORD
+933A  129056       lcall FIND
+933D  128403       lcall ZEROEQUAL
+9340  128CA1       lcall XISQUOTE
+9343  013F         DB 1,'?'
+9345  80C3         sjmp QABORT
+                   
+                   ;C CHAR   -- char           parse ASCII character
+                   ;   BL WORD 1+ C@ ;
+9347  3293         DB LOW(link), HIGH(link)
+                   link SET $+1
+9349  00044348..   DB 0,4,'CHAR'
+934F  12885D       CHAR: lcall BL
+9352  128FB3       lcall XWORD
+9355  12834F       lcall ONEPLUS
+9358  02826F       ljmp CFETCH
+                   
+                   ;C [CHAR]   --          compile character literal
+                   ;   CHAR  ['] LIT ,XT  I, ; IMMEDIATE
+935B  4A93         DB LOW(link), HIGH(link)
+                   link SET $+1
+935D  01065B43..   DB IMMED,6,'[CHAR]'
+9365  714F         BRACCHAR: acall CHAR
+9367  128072       lcall LIT
+936A  7280         DB LOW(LIT), HIGH(LIT)
+936C  1287A2       lcall COMMAXT
+936F  028F47       ljmp ICOMMA
+                   
+                   ;C (    --                     skip input until )
+                   ;   [ HEX ] 29 WORD DROP ; IMMEDIATE
+9372  5E93         DB LOW(link), HIGH(link)
+                   link SET $+1
+9374  010128       DB IMMED,1,'('
+9377  128072       PAREN: lcall LIT
+937A  2900         DB LOW(0x29), HIGH(0x29)
+937C  128FB3       lcall XWORD
+937F  02813D       ljmp DROP
+                   
+                   ;C \    --                     skip rest of line
+                   ;   [ HEX ] 29 WORD DROP ; IMMEDIATE
+9382  7593         DB LOW(link), HIGH(link)
+                   link SET $+1
+9384  01015C5C     DB IMMED,1,'\\'
+9388  128072       BACKSLASH: lcall LIT
+938B  0000         DB LOW(0), HIGH(0)
+938D  128FB3       lcall XWORD
+9390  02813D       ljmp DROP
+                   
+                   ; COMPILER ======================================
+                   
+                   ;C CREATE   --         create an empty definition
+                   ;   LATEST @ I, 0 IC,          link & immed field
+                   ;   IHERE LATEST !             new "latest" link
+                   ;   BL IWORD IC@ 1+ IALLOT            name field
+                   ;   docreate ,CF                      code field
+                   ;   HERE I, ;             <-- Harvard model only!
+                   ; Harvard model, separate Code and Data spaces.
+9393  8593         DB LOW(link), HIGH(link)
+                   link SET $+1
+9395  00064352..   DB 0,6,'CREATE'
+939D  1288D5       CREATE: lcall LATEST
+93A0  128260       lcall FETCH
+93A3  128F47       lcall ICOMMA
+93A6  128072       lcall LIT
+93A9  0000         DB LOW(0x0), HIGH(0x0)
+93AB  128F5A       lcall ICCOMMA
+93AE  128F2D       lcall IHERE
+93B1  1288D5       lcall LATEST
+93B4  128246       lcall STORE
+93B7  12885D       lcall BL
+93BA  128D89       lcall IWORD
+93BD  12829F       lcall ICFETCH
+93C0  12834F       lcall ONEPLUS
+93C3  128F3C       lcall IALLOT
+93C6  128072       lcall LIT
+93C9  D180         DB LOW(docreate), HIGH(docreate)
+93CB  1287CE       lcall COMMACF
+93CE  128EED       lcall HERE
+93D1  028F47       ljmp ICOMMA
+                   
+                   ;Z (DOES>)  --      run-time action of DOES>
+                   ;   R>              adrs of headless DOES> def'n
+                   ;   LATEST @ NFA>CFA    code field to fix up
+                   ;   !CF ;
+93D4  9693         DB LOW(link), HIGH(link)
+                   link SET $+1
+93D6  00072844..   DB 0,7,'(DOES>)'
+93DF  1281B4       XDOES: lcall RFROM
+93E2  1288D5       lcall LATEST
+93E5  128260       lcall FETCH
+93E8  1130         acall NFATOCFA
+93EA  0287B5       ljmp STORECF
+                   
+                   ;C DOES>    --      change action of latest def'n
+                   ;   ['] (DOES>) ,XT
+                   ;   dodoes ,CF ; IMMEDIATE
+93ED  D793         DB LOW(link), HIGH(link)
+                   link SET $+1
+93EF  0105444F..   DB IMMED,5,'DOES>'
+93F6  128072       DOES: lcall LIT
+93F9  DF93         DB LOW(XDOES), HIGH(XDOES)
+93FB  1287A2       lcall COMMAXT
+93FE  128072       lcall LIT
+9401  0081         DB LOW(dodoes), HIGH(dodoes)
+9403  0287CE       ljmp COMMACF
+                   
+                   ;C RECURSE  --      recurse current definition
+                   ;   LATEST @ NFA>CFA ,XT ; IMMEDIATE
+9406  F093         DB LOW(link), HIGH(link)
+                   link SET $+1
+9408  01075245..   DB IMMED,7,'RECURSE'
+9411  1288D5       RECURSE: lcall LATEST
+9414  128260       lcall FETCH
+9417  1130         acall NFATOCFA
+9419  0287A2       ljmp COMMAXT
+                   
+                   ;C [        --      enter interpretive state
+                   ;   0 STATE ! ; IMMEDIATE
+941C  0994         DB LOW(link), HIGH(link)
+                   link SET $+1
+941E  01015B       DB IMMED,1,'['
+9421  128072       LEFTBRACKET: lcall LIT
+9424  0000         DB LOW(0x0), HIGH(0x0)
+9426  1288AB       lcall STATE
+9429  028246       ljmp STORE
+                   
+                   ;C ]        --      enter compiling state
+                   ;   -1 STATE ! ;
+942C  1F94         DB LOW(link), HIGH(link)
+                   link SET $+1
+942E  00015D       DB 0,1,']'
+9431  128072       RIGHTBRACKET: lcall LIT
+9434  FFFF         DB LOW(-1), HIGH(-1)
+9436  1288AB       lcall STATE
+9439  028246       ljmp STORE
+                   
+                   ;Z HIDE     --      "hide" latest definition
+                   ;   LATEST @ DUP IC@ 80 OR SWAP IC! ;
+                   ; Harvard model.
+943C  2F94         DB LOW(link), HIGH(link)
+                   link SET $+1
+943E  00044849..   DB 0,4,'HIDE'
+9444  1288D5       HIDE: lcall LATEST
+9447  128260       lcall FETCH
+944A  12811D       lcall DUP
+944D  12829F       lcall ICFETCH
+9450  128072       lcall LIT
+9453  8000         DB LOW(0x80), HIGH(0x80)
+9455  128305       lcall OR
+9458  12814E       lcall SWOP
+945B  028285       ljmp ICSTORE
+                   
+                   ;Z REVEAL   --      "reveal" latest definition
+                   ;   LATEST @ DUP IC@ 7F AND SWAP IC! ;
+                   ; Harvard model.
+945E  3F94         DB LOW(link), HIGH(link)
+                   link SET $+1
+9460  00065245..   DB 0,6,'REVEAL'
+9468  1288D5       REVEAL: lcall LATEST
+946B  128260       lcall FETCH
+946E  12811D       lcall DUP
+9471  12829F       lcall ICFETCH
+9474  128072       lcall LIT
+9477  7F00         DB LOW(0x7F), HIGH(0x7F)
+9479  1282F2       lcall AND
+947C  12814E       lcall SWOP
+947F  028285       ljmp ICSTORE
+                   
+                   ;C IMMEDIATE   --   make last def'n immediate
+                   ;   1 LATEST @ 1- IC! ;   set immediate flag
+                   ; Harvard model.
+9482  6194         DB LOW(link), HIGH(link)
+                   link SET $+1
+9484  0009494D..   DB 0,9,'IMMEDIATE'
+948F  128072       IMMEDIATE: lcall LIT
+9492  0100         DB LOW(0x1), HIGH(0x1)
+9494  1288D5       lcall LATEST
+9497  128260       lcall FETCH
+949A  128357       lcall ONEMINUS
+949D  028285       ljmp ICSTORE
+                   
+                   ;C :        --           begin a colon definition
+                   ;   CREATE HIDE ] !COLON ;
+94A0  8594         DB LOW(link), HIGH(link)
+                   link SET $+1
+94A2  00013A       DB 0,1,':'
+94A5  719D         COLON: acall CREATE
+94A7  9144         acall HIDE
+94A9  9131         acall RIGHTBRACKET
+94AB  0287DA       ljmp STORCOLON
+                   
+                   ;C ;        --             end a colon definition
+                   ;   REVEAL  ,EXIT
+                   ;   POSTPONE [  ; IMMEDIATE
+94AE  A394         DB LOW(link), HIGH(link)
+                   link SET $+1
+94B0  01013B       DB IMMED,1,';'
+94B3  9168         SEMICOLON: acall REVEAL
+94B5  1287EA       lcall CEXIT
+94B8  8121         ajmp LEFTBRACKET
+                   
+                   ;C [']  --         find word & compile as literal
+                   ;   '  ['] LIT ,XT  I, ; IMMEDIATE
+                   ; When encountered in a colon definition, the
+                   ; phrase  ['] xxx  will cause   LIT,xxt  to be
+                   ; compiled into the colon definition (where
+                   ; xxt is the execution token of word xxx).
+                   ; When the colon definition executes, xxt will
+                   ; be put on the stack.  (All xt's are one cell.)
+94BA  B194         DB LOW(link), HIGH(link)
+                   link SET $+1
+94BC  01035B27..   DB IMMED,3,'['']'
+94C1  7134         BRACTICK: acall TICK  ; get xt of 'xxx'
+94C3  128072       lcall LIT
+94C6  7280         DB LOW(LIT), HIGH(LIT)
+94C8  1287A2       lcall COMMAXT  ; append LIT action
+94CB  028F47       ljmp ICOMMA  ; append xt literal
+                   
+                   ;C POSTPONE  --   postpone compile action of word
+                   ;   BL WORD FIND
+                   ;   DUP 0= ABORT" ?"
+                   ;   0< IF   -- xt  non immed: add code to current
+                   ;                  def'n to compile xt later.
+                   ;       ['] LIT ,XT  I,     add "LIT,xt,COMMAXT"
+                   ;       ['] ,XT ,XT         to current definition
+                   ;   ELSE  ,XT      immed: compile into cur. def'n
+                   ;   THEN ; IMMEDIATE
+94CE  BD94         DB LOW(link), HIGH(link)
+                   link SET $+1
+94D0  0108504F..   DB IMMED,8,'POSTPONE'
+94DA  12885D       POSTPONE: lcall BL
+94DD  128FB3       lcall XWORD
+94E0  129056       lcall FIND
+94E3  12811D       lcall DUP
+94E6  128403       lcall ZEROEQUAL
+94E9  128CA1       lcall XISQUOTE
+94EC  013F         DB 1,'?'
+94EE  12930A       lcall QABORT
+94F1  128417       lcall ZEROLESS
+94F4  12845B       lcall zerosense
+94F7  6015         jz POST1
+94F9  128072       lcall LIT
+94FC  7280         DB LOW(LIT), HIGH(LIT)
+94FE  1287A2       lcall COMMAXT
+9501  128F47       lcall ICOMMA
+9504  128072       lcall LIT
+9507  A287         DB LOW(COMMAXT), HIGH(COMMAXT)
+9509  1287A2       lcall COMMAXT
+950C  8003         sjmp POST2
+950E  1287A2       POST1: lcall COMMAXT
+9511  22           POST2: ret
+                   
+                   ;Z COMPILE   --   append inline execution token
+                   ;   R> DUP CELL+ >R @ ,XT ;
+                   ; The phrase ['] xxx ,XT appears so often that
+                   ; this word was created to combine the actions
+                   ; of LIT and ,XT.  It takes an inline literal
+                   ; execution token and appends it to the dict.
+                   ;    head COMPILE,7,COMPILE,docolon
+                   ;        DW RFROM,DUP,CELLPLUS,TOR
+                   ;        DW FETCH,COMMAXT,EXIT
+                   ; N.B.: not used in the current implementation
+                   
+                   ; CONTROL STRUCTURES ============================
+                   
+                   ;C IF       -- adrs    conditional forward branch
+                   ;   ['] qbranch ,BRANCH  IHERE DUP ,DEST ;
+                   ;   IMMEDIATE
+9512  D194         DB LOW(link), HIGH(link)
+                   link SET $+1
+9514  01024946     DB IMMED,2,'IF'
+9518  128072       IF: lcall LIT
+951B  5B84         DB LOW(qbranch), HIGH(qbranch)
+951D  1287FD       lcall COMMABRANCH
+9520  128F2D       lcall IHERE
+9523  12811D       lcall DUP
+9526  028821       ljmp COMMADEST
+                   
+                   ;C THEN     adrs --        resolve forward branch
+                   ;   IHERE SWAP !DEST ; IMMEDIATE
+9529  1595         DB LOW(link), HIGH(link)
+                   link SET $+1
+952B  01045448..   DB IMMED,4,'THEN'
+9531  128F2D       THEN: lcall IHERE
+9534  12814E       lcall SWOP
+9537  028835       ljmp STOREDEST
+                   
+                   ;C ELSE     adrs1 -- adrs2    branch for IF..ELSE
+                   ;   ['] branch ,BRANCH  IHERE DUP ,DEST
+                   ;   SWAP  POSTPONE THEN ; IMMEDIATE
+953A  2C95         DB LOW(link), HIGH(link)
+                   link SET $+1
+953C  0104454C..   DB IMMED,4,'ELSE'
+9542  128072       ELSE: lcall LIT
+9545  0000         DB LOW(branch), HIGH(branch)
+9547  1287FD       lcall COMMABRANCH
+954A  128F2D       lcall IHERE
+954D  12811D       lcall DUP
+9550  128821       lcall COMMADEST
+9553  12814E       lcall SWOP
+9556  80D9         sjmp THEN
+                   
+                   ;C BEGIN    -- adrs        target for bwd. branch
+                   ;   IHERE ; IMMEDIATE
+9558  3D95         DB LOW(link), HIGH(link)
+                   link SET $+1
+955A  01054245..   DB IMMED,5,'BEGIN'
+9561  028F2D       BEGIN: ljmp IHERE
+                   
+                   ;C UNTIL    adrs --   conditional backward branch
+                   ;   ['] qbranch ,BRANCH  ,DEST ; IMMEDIATE
+                   ;   conditional backward branch
+9564  5B95         DB LOW(link), HIGH(link)
+                   link SET $+1
+9566  0105554E..   DB IMMED,5,'UNTIL'
+956D  128072       UNTIL: lcall LIT
+9570  5B84         DB LOW(qbranch), HIGH(qbranch)
+9572  1287FD       lcall COMMABRANCH
+9575  028821       ljmp COMMADEST
+                   
+                   ;X AGAIN    adrs --      uncond'l backward branch
+                   ;   ['] branch ,BRANCH  ,DEST ; IMMEDIATE
+                   ;   unconditional backward branch
+9578  6795         DB LOW(link), HIGH(link)
+                   link SET $+1
+957A  01054147..   DB IMMED,5,'AGAIN'
+9581  128072       AGAIN: lcall LIT
+9584  0000         DB LOW(branch), HIGH(branch)
+9586  1287FD       lcall COMMABRANCH
+9589  028821       ljmp COMMADEST
+                   
+                   ;C WHILE    -- adrs         branch for WHILE loop
+                   ;   POSTPONE IF SWAP ; IMMEDIATE
+958C  7B95         DB LOW(link), HIGH(link)
+                   link SET $+1
+958E  01055748..   DB IMMED,5,'WHILE'
+9595  B118         WHILE: acall IF
+9597  02814E       ljmp SWOP
+                   
+                   ;C REPEAT   adrs1 adrs2 --     resolve WHILE loop
+                   ;   POSTPONE AGAIN POSTPONE THEN ; IMMEDIATE
+959A  8F95         DB LOW(link), HIGH(link)
+                   link SET $+1
+959C  01065245..   DB IMMED,6,'REPEAT'
+95A4  B181         REPEAT: acall AGAIN
+95A6  8089         sjmp THEN
+                   
+                   ;Z >L   x --   L: -- x        move to leave stack
+                   ;   CELL LP +!  LP @ ! ;      (L stack grows up)
+95A8  9D95         DB LOW(link), HIGH(link)
+                   link SET $+1
+95AA  00023E4C     DB 0,2,'>L'
+95AE  128758       TOL: lcall CELL
+95B1  1288EB       lcall LP
+95B4  1283E4       lcall PLUSSTORE
+95B7  1288EB       lcall LP
+95BA  128260       lcall FETCH
+95BD  028246       ljmp STORE
+                   
+                   ;Z L>   -- x   L: x --      move from leave stack
+                   ;   LP @ @  CELL NEGATE LP +! ;
+95C0  AB95         DB LOW(link), HIGH(link)
+                   link SET $+1
+95C2  00024C3E     DB 0,2,'L>'
+95C6  1288EB       LFROM: lcall LP
+95C9  128260       lcall FETCH
+95CC  128260       lcall FETCH
+95CF  128758       lcall CELL
+95D2  128341       lcall NEGATE
+95D5  1288EB       lcall LP
+95D8  0283E4       ljmp PLUSSTORE
+                   
+                   ;C DO       -- adrs   L: -- 0
+                   ;   ['] xdo ,XT  IHERE     target for bwd branch
+                   ;   0 >L ; IMMEDIATE           marker for LEAVEs
+95DB  C395         DB LOW(link), HIGH(link)
+                   link SET $+1
+95DD  0102444F     DB IMMED,2,'DO'
+95E1  128072       DO: lcall LIT
+95E4  A784         DB LOW(xdo), HIGH(xdo)
+95E6  1287A2       lcall COMMAXT
+95E9  128F2D       lcall IHERE
+95EC  128072       lcall LIT
+95EF  0000         DB LOW(0x0), HIGH(0x0)
+95F1  A1AE         ajmp TOL
+                   
+                   ;Z ENDLOOP   adrs xt --   L: 0 a1 a2 .. aN --
+                   ;   ,BRANCH  ,DEST  ,UNLOOP       backward loop
+                   ;   BEGIN L> ?DUP WHILE POSTPONE THEN REPEAT ;
+                   ;                                 resolve LEAVEs
+                   ; This is a common factor of LOOP and +LOOP.
+95F3  DE95         DB LOW(link), HIGH(link)
+                   link SET $+1
+95F5  0007454E..   DB 0,7,'ENDLOOP'
+95FE  1287FD       ENDLOOP: lcall COMMABRANCH
+9601  128821       lcall COMMADEST
+9604  12884F       lcall COMMAUNLOOP  ; new on 8051!
+9607  B1C6         LOOP1: acall LFROM
+9609  12812E       lcall QDUP
+960C  12845B       lcall zerosense
+960F  6004         jz LOOP2
+9611  B131         acall THEN
+9613  80F2         sjmp LOOP1
+9615  22           LOOP2: ret
+                   
+                   ;C LOOP    adrs --   L: 0 a1 a2 .. aN --
+                   ;   ['] xloop ENDLOOP ;  IMMEDIATE
+9616  F695         DB LOW(link), HIGH(link)
+                   link SET $+1
+9618  01044C4F..   DB IMMED,4,'LOOP'
+961E  128072       LOOP: lcall LIT
+9621  7184         DB LOW(xloop), HIGH(xloop)
+9623  80D9         sjmp ENDLOOP
+                   
+                   ;C +LOOP   adrs --   L: 0 a1 a2 .. aN --
+                   ;   ['] xplusloop ENDLOOP ;  IMMEDIATE
+9625  1996         DB LOW(link), HIGH(link)
+                   link SET $+1
+9627  01052B4C..   DB IMMED,5,'+LOOP'
+962E  128072       PLUSLOOP: lcall LIT
+9631  8984         DB LOW(xplusloop), HIGH(xplusloop)
+9633  80C9         sjmp ENDLOOP
+                   
+                   ;C LEAVE    --    L: -- adrs
+                   ;   ['] UNLOOP ,XT
+                   ;   ['] branch ,BRANCH   IHERE DUP ,DEST  >L
+                   ;   ; IMMEDIATE      unconditional forward branch
+9635  2896         DB LOW(link), HIGH(link)
+                   link SET $+1
+9637  01054C45..   DB IMMED,5,'LEAVE'
+963E  128072       LEAVE: lcall LIT
+9641  1B85         DB LOW(unloop), HIGH(unloop)
+9643  1287A2       lcall COMMAXT
+9646  128072       lcall LIT
+9649  0000         DB LOW(branch), HIGH(branch)
+964B  1287FD       lcall COMMABRANCH
+964E  128F2D       lcall IHERE
+9651  12811D       lcall DUP
+9654  128821       lcall COMMADEST
+9657  A1AE         ajmp TOL
+                   
+                   ; OTHER OPERATIONS ==============================
+                   
+                   ;X WITHIN   n1|u1 n2|u2 n3|u3 -- f   n2<=n1<n3?
+                   ;  OVER - >R - R> U< ;          per ANS document
+9659  3896         DB LOW(link), HIGH(link)
+                   link SET $+1
+965B  00065749..   DB 0,6,'WITHIN'
+9663  12816D       WITHIN: lcall OVER
+9666  1282DD       lcall MINUS
+9669  1281A0       lcall TOR
+966C  1282DD       lcall MINUS
+966F  1281B4       lcall RFROM
+9672  028442       ljmp ULESS
+                   
+                   ;C MOVE    addr1 addr2 u --     smart move
+                   ;             VERSION FOR 1 ADDRESS UNIT = 1 CHAR
+                   ;  >R 2DUP SWAP DUP R@ +     -- ... dst src src+n
+                   ;  WITHIN IF  R> CMOVE>        src <= dst < src+n
+                   ;       ELSE  R> CMOVE  THEN ;          otherwise
+9675  5C96         DB LOW(link), HIGH(link)
+                   link SET $+1
+9677  00044D4F..   DB 0,4,'MOVE'
+967D  1281A0       MOVE: lcall TOR
+9680  128B3C       lcall TWODUP
+9683  12814E       lcall SWOP
+9686  12811D       lcall DUP
+9689  1281CF       lcall RFETCH
+968C  1282AC       lcall PLUS
+968F  129663       lcall WITHIN
+9692  12845B       lcall zerosense
+9695  6008         jz MOVE1
+9697  1281B4       lcall RFROM
+969A  128653       lcall CMOVEUP
+969D  8006         sjmp MOVE2
+969F  1281B4       MOVE1: lcall RFROM
+96A2  128625       lcall CMOVE
+96A5  22           MOVE2: ret
+                   
+                   ;C DEPTH    -- +n        number of items on stack
+                   ;   SP@ S0 SWAP - 2/ ;   16-BIT VERSION!
+96A6  7896         DB LOW(link), HIGH(link)
+                   link SET $+1
+96A8  00054445..   DB 0,5,'DEPTH'
+96AF  1281E8       DEPTH: lcall SPFETCH
+96B2  128902       lcall S0
+96B5  12814E       lcall SWOP
+96B8  1282DD       lcall MINUS
+96BB  028386       ljmp TWOSLASH
+                   
+                   ;C ENVIRONMENT?  c-addr u -- false   system query
+                   ;                         -- i*x true
+                   ;   2DROP 0 ;       the minimal definition!
+96BE  A996         DB LOW(link), HIGH(link)
+                   link SET $+1
+96C0  000C454E..   DB 0,12,'ENVIRONMENT?'
+96CE  128B2E       ENVIRONMENTQ: lcall TWODROP
+96D1  128072       lcall LIT
+96D4  0000         DB LOW(0x0), HIGH(0x0)
+96D6  22           ret
+                   
+                   ; UTILITY WORDS AND STARTUP =====================
+                   
+                   ;X WORDS    --          list all words in dict.
+                   ;   LATEST @ BEGIN
+                   ;       DUP ICOUNT 7F AND ITYPE SPACE
+                   ;       NFA>LFA I@
+                   ;   DUP 0= UNTIL
+                   ;   DROP ;
+96D7  C196         DB LOW(link), HIGH(link)
+                   link SET $+1
+96D9  0005574F..   DB 0,5,'WORDS'
+96E0  1288D5       WORDS: lcall LATEST
+96E3  128260       lcall FETCH
+96E6  12811D       WDS1: lcall DUP
+96E9  128D40       lcall ICOUNT
+96EC  128072       lcall LIT
+96EF  7F00         DB LOW(0x7f), HIGH(0x7f)
+96F1  1282F2       lcall AND
+96F4  128D55       lcall ITYPE
+96F7  128BA5       lcall SPACE
+96FA  12901D       lcall NFATOLFA
+96FD  12828D       lcall IFETCH
+9700  12811D       lcall DUP
+9703  128403       lcall ZEROEQUAL
+9706  12845B       lcall zerosense
+9709  60DB         jz WDS1
+970B  02813D       ljmp DROP
+                   
+                   ;X .S      --           print stack contents
+                   ;   SP@ S0 - IF
+                   ;       SP@ S0 2 - DO I @ U. -2 +LOOP
+                   ;   THEN ;
+970E  DA96         DB LOW(link), HIGH(link)
+                   link SET $+1
+9710  00022E53     DB 0,2,'.S'
+9714  1281E8       DOTS: lcall SPFETCH
+9717  128902       lcall S0
+971A  1282DD       lcall MINUS
+971D  12845B       lcall zerosense
+9720  6027         jz DOTS2
+9722  1281E8       lcall SPFETCH
+9725  128902       lcall S0
+9728  128072       lcall LIT
+972B  0200         DB LOW(0x2), HIGH(0x2)
+972D  1282DD       lcall MINUS
+9730  1284A7       lcall XDO
+9733  1284D2       DOTS1: lcall II
+9736  128260       lcall FETCH
+9739  128E91       lcall UDOT
+973C  128072       lcall LIT
+973F  FEFF         DB LOW(-2), HIGH(-2)
+9741  128489       lcall pluslpsense
+9744  60ED         jz DOTS1
+9746  12851B       lcall UNLOOP
+9749  22           DOTS2: ret
+                   
+                   ;Z COLD     --      cold start Forth system
+                   ;   UINIT U0 #INIT I->D      init user area
+                   ;   ." 8051 CamelForth etc."
+                   ;   ABORT ;
+974A  1197         DB LOW(link), HIGH(link)
+                   link SET $+1
+974C  0004434F..   DB 0,4,'COLD'
+9752  128932       COLD: lcall UINIT
+9755  128884       lcall U0
+9758  128954       lcall NINIT
+975B  1285EE       lcall ITOD
+975E  12978E       lcall EXTINIT  ; extensoes opcionais nos slots A000 e C000 (assinatura FX)
+9761  128CA1       lcall XISQUOTE
+9764  23383035..   DB 35,'8051 CamelForth v1.6  18 Aug 1999'
+9786  0D0A         DB 0x0d,0x0a
+9788  128D55       lcall ITYPE
+978B  0292F8       ljmp ABORT  ; ABORT never returns
+                   
+                   
+                   ; EXTINIT: gancho das extensoes (slots A000h e C000h).  O codigo de verdade esta
+                   ; em EXTINIT2, no fim do kernel; aqui fica so um salto, com NOPs no resto dos 50
+                   ; bytes que o gancho antigo (v1.02) ocupava.  Assim todos os enderecos do kernel
+                   ; continuam IGUAIS aos da v1.02, e a extensao do slot 1 compilada antes continua
+                   ; valida.
+978E  02998C       EXTINIT: ljmp EXTINIT2
+9791  00           nop
+9792  00           nop
+9793  00           nop
+9794  00           nop
+9795  00           nop
+9796  00           nop
+9797  00           nop
+9798  00           nop
+9799  00           nop
+979A  00           nop
+979B  00           nop
+979C  00           nop
+979D  00           nop
+979E  00           nop
+979F  00           nop
+97A0  00           nop
+97A1  00           nop
+97A2  00           nop
+97A3  00           nop
+97A4  00           nop
+97A5  00           nop
+97A6  00           nop
+97A7  00           nop
+97A8  00           nop
+97A9  00           nop
+97AA  00           nop
+97AB  00           nop
+97AC  00           nop
+97AD  00           nop
+97AE  00           nop
+97AF  00           nop
+97B0  00           nop
+97B1  00           nop
+97B2  00           nop
+97B3  00           nop
+97B4  00           nop
+97B5  00           nop
+97B6  00           nop
+97B7  00           nop
+97B8  00           nop
+97B9  00           nop
+97BA  00           nop
+97BB  00           nop
+97BC  00           nop
+97BD  00           nop
+97BE  00           nop
+97BF  00           nop
+                   
+                   ; ===============================================
+                   ; CamelForth for the Intel 8051
+                   ; Primitive testing code
+                   ;
+                   ; This is the "minimal" test of the CamelForth
+                   ; kernel.  It verifies the threading and nesting
+                   ; mechanisms, the stacks, and the primitives
+                   ;   DUP EMIT EXIT lit branch ONEPLUS.
+                   ; It is particularly useful because it does not
+                   ; use the DO..LOOP, multiply, or divide words,
+                   ; and because it can be used on embedded CPUs.
+                   ; The numeric display word .A is also useful
+                   ; for testing the rest of the Core wordset.
+                   ;
+                   ; Much of this code has been retained because it
+                   ; supports DUMP.  It can be deleted without
+                   ; affecting the CamelForth kernel.  Be careful
+                   ; not to delete the equates at the end of file.
+                   ; ===============================================
+                   ;
+                   ;       Extra primitives for the testing code.
+                   ;
+97C0  E583         SWAB: mov a,dph
+97C2  858283       mov dph,dpl
+97C5  F582         mov dpl,a
+97C7  22           ret
+                   
+97C8  53820F       LO: anl dpl,#0x0f
+97CB  758300       mov dph,#0
+97CE  22           ret
+                   
+97CF  5382F0       HI: anl dpl,#0xf0
+97D2  E582         mov a,dpl
+97D4  03           rr a
+97D5  03           rr a
+97D6  03           rr a
+97D7  03           rr a
+97D8  F582         mov dpl,a
+97DA  758300       mov dph,#0
+97DD  22           ret
+                   
+97DE  E582         DOTHEX: mov a,dpl
+97E0  C3           clr c
+97E1  940A         subb a,#0x0a
+97E3  4002         jc numeric
+97E5  2407         add a,#7
+97E7  243A         numeric: add a,#0x3a
+97E9  F582         mov dpl,a
+97EB  12802A       lcall EMIT
+97EE  22           ret
+                   
+97EF  12811D       DOTHH: lcall DUP
+97F2  1297CF       lcall HI
+97F5  1297DE       lcall DOTHEX
+97F8  1297C8       lcall LO
+97FB  1297DE       lcall DOTHEX
+97FE  22           ret
+                   ;
+                   ;       : .B ( a - a+1)  DUP C@ .HH 20 EMIT 1+ ;
+                   ;
+97FF  12811D       DOTB: lcall DUP
+9802  12826F       lcall CFETCH
+9805  1297EF       lcall DOTHH
+9808  128072       lcall lit
+980B  2000         DB LOW(0x20), HIGH(0x20)
+980D  12802A       lcall EMIT
+9810  12834F       lcall ONEPLUS
+9813  22           ret
+                   ;
+                   ;       : .A ( a)  DUP SWAB .HH .HH 20 EMIT ;
+                   ;
+9814  12811D       DOTA: lcall DUP
+9817  1297C0       lcall SWAB
+981A  1297EF       lcall DOTHH
+981D  1297EF       lcall DOTHH
+9820  128072       lcall lit
+9823  2000         DB LOW(0x20), HIGH(0x20)
+9825  12802A       lcall EMIT
+9828  22           ret
+                   
+                   ;
+                   ;       : DUMP  ( a n -- )
+                   ;               0 DO
+                   ;                  CR DUP .A SPACE
+                   ;                  .B .B .B .B  .B .B .B .B
+                   ;                  .B .B .B .B  .B .B .B .B
+                   ;               16 +LOOP DROP ;
+                   ;
+9829  4D97         DB LOW(link), HIGH(link)
+                   link SET $+1
+982B  00044455..   DB 0,4,'DUMP'
+9831  128072       DUMP: lcall LIT
+9834  0000         DB LOW(0), HIGH(0)
+9836  1284A7       lcall XDO
+9839  128B8C       dump1: lcall CR
+983C  12811D       lcall DUP
+983F  129814       lcall DOTA
+9842  128BA5       lcall SPACE
+9845  1297FF       lcall DOTB
+9848  1297FF       lcall DOTB
+984B  1297FF       lcall DOTB
+984E  1297FF       lcall DOTB
+9851  1297FF       lcall DOTB
+9854  1297FF       lcall DOTB
+9857  1297FF       lcall DOTB
+985A  1297FF       lcall DOTB
+985D  1297FF       lcall DOTB
+9860  1297FF       lcall DOTB
+9863  1297FF       lcall DOTB
+9866  1297FF       lcall DOTB
+9869  1297FF       lcall DOTB
+986C  1297FF       lcall DOTB
+986F  1297FF       lcall DOTB
+9872  1297FF       lcall DOTB
+9875  128072       lcall LIT
+9878  1000         DB LOW(16), HIGH(16)
+987A  128489       lcall xplusloop
+987D  60BA         jz dump1
+987F  12851B       lcall UNLOOP
+9882  12813D       lcall DROP
+9885  22           ret
+                   
+                   ;
+                   ;       : XQUIT
+                   ;               0 BEGIN  0D EMIT 0A EMIT  DUP .A
+                   ;                       .B .B .B .B .B .B .B .B
+                   ;                       .B .B .B .B .B .B .B .B
+                   ;               AGAIN ;
+                   ;
+                   ; XQUIT:  lcall LIT
+                   ;         .drw 0
+                   ; xquit1: lcall LIT
+                   ;         .drw 0x0D
+                   ;         lcall EMIT
+                   ;         lcall LIT
+                   ;         .drw 0x0A
+                   ;         lcall EMIT
+                   ;         lcall DUP
+                   ;         lcall DOTA
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         lcall DOTB
+                   ;         ajmp xquit1
+                   
+                   ; EXAMPLE I/O ===================================
+                   ; !P1     c --      output byte to port 1
+9886  2C98         DB LOW(link), HIGH(link)
+                   link SET $+1
+9888  00032150..   DB 0,3,'!P1'
+988D  858290       STOREP1: mov p1,dpl  ; output TOS char to P1
+9890  02813D       ljmp poptos  ; pop new TOS
+                   
+                   ; @P1      -- c      get byte from port 1
+9893  8998         DB LOW(link), HIGH(link)
+                   link SET $+1
+9895  00034050..   DB 0,3,'@P1'
+989A  12811D       FETCHP1: lcall pushtos  ; push old TOS
+989D  859082       mov dpl,p1  ; get P1 byte in TOS
+98A0  758300       mov dph,#0
+98A3  22           ret
+                   
+                   ; !TCON     c --      output byte to TCON reg
+98A4  9698         DB LOW(link), HIGH(link)
+                   link SET $+1
+98A6  00052154..   DB 0,5,'!TCON'
+98AD  858288       STORETCON: mov tcon,dpl  ; output TOS char to TCON
+98B0  02813D       ljmp poptos  ; pop new TOS
+                   
+                   ; @TCON      -- c      get byte from TCON reg
+98B3  A798         DB LOW(link), HIGH(link)
+                   link SET $+1
+98B5  00054054..   DB 0,5,'@TCON'
+98BC  12811D       FETCHTCON: lcall pushtos  ; push old TOS
+98BF  858882       mov dpl,tcon  ; get TCON byte in TOS
+98C2  758300       mov dph,#0
+98C5  22           ret
+                   
+                   ; Other I/O ports are left as an exercise for the
+                   ; student.
+                   
+                   ; ===============================================
+                   ; CamelForth Multitasker for the Intel 8051
+                   ; (c) 1996 Bradford J. Rodriguez
+                   ; Permission is granted to freely copy, modify,
+                   ; and distribute this program for personal or
+                   ; educational use.  Commercial inquiries should
+                   ; be directed to the author at 115 First St.,
+                   ; #105, Collingwood, Ontario L9Y 4W3 Canada
+                   ; ===============================================
+                   
+                   dr1 EQU 0x01  ; r1 as direct register
+                   
+                   ; The key word of the multitasker is SWITCH.
+                   ; It saves the working registers AND the return
+                   ; stack of the currently executing task to a
+                   ; storage area in external RAM.  Then it gets
+                   ; the saved registers and return stack of the
+                   ; new task, restores them, and continues
+                   ; execution wherever the new task left off.
+                   ;
+                   ; Registers as they are saved:
+                   ; 01 (R1): saved Parameter Stack pointer.
+                   ; 02 (R2): future use
+                   ; 03 (R3):     "
+                   ; 04 (R4):     "
+                   ; 05 (R5):     "
+                   ; 06 (R6): loop index
+                   ; 07 (R7):     "
+                   ; 08:      P2, User Area pointer high
+                   ; 09...N:  return stack (N is given by SP)
+                   ;
+                   ; DPTR is not saved, since it is consumed by
+                   ; SWITCH.  (It is the address of the new task's
+                   ; save area, UAREA-100h.)
+                   ;
+                   ; Note that these are stored backwards in
+                   ; external RAM, starting at address UAREA-100h.
+                   ; Thus the save area of a newly created task
+                   ; should look like:
+                   ; SP:     0Ah
+                   ; 0A,09:  init'l Program Counter, hi byte first
+                   ; 08:     task's User Pointer high (stack page)
+                   ; 07,06:  xxx
+                   ; 05,04:  xxx
+                   ; 03,02:  xxx
+                   ; 01:     0FDh, initial stack pointer
+                   ; The initial stack pointer must be FDh because
+                   ; of the poptos at the end of SWITCH.
+                   
+                   ; SWITCH     a --      switch to new task
+98C6  B698         DB LOW(link), HIGH(link)
+                   link SET $+1
+98C8  00065357..   DB 0,6,'SWITCH'
+98D0  AA83         SWITCH: mov r2,dph  ; stash new task adrs
+98D2  AB82         mov r3,dpl
+98D4  850883       mov dph,UP  ; save me at UAREA-100h
+98D7  1583         dec dph
+98D9  758200       mov dpl,#0x0
+98DC  8801         mov dr1,r0  ; save my Pstack pointer
+                   ; This loop copies internal RAM, from location
+                   ; (SP) down to 01, to external RAM.  6+7n cycles.
+                   ; The length is saved as the first byte.
+98DE  E581         mov a,sp  ; sp=high address,
+98E0  F0           movx @dptr,a  ;   =length.
+98E1  A3           inc dptr
+98E2  F8           mov r0,a  ; 00 won't be moved
+98E3  E6           saveregs: mov a,@r0  ; 1 cycle
+98E4  F0           movx @dptr,a  ; 2 cycles
+98E5  A3           inc dptr  ; 2 cycles
+98E6  D8FB         djnz r0,saveregs  ; 2 cycles
+                   
+98E8  8A83         mov dph,r2  ; now get new task
+98EA  8B82         mov dpl,r3
+                   ; This loop copies external RAM to internal RAM,
+                   ; and restores SP accordingly.  6+7n cycles.
+98EC  E0           movx a,@dptr  ; get high address
+98ED  A3           inc dptr
+98EE  F581         mov sp,a  ; restore Rstack pointer
+98F0  F8           mov r0,a
+98F1  E0           getregs: movx a,@dptr
+98F2  A3           inc dptr
+98F3  F6           mov @r0,a
+98F4  D8FB         djnz r0,getregs
+                   
+                   ; The top of this restored return stack contains
+                   ; a return address in the new task.  DPTR no
+                   ; longer contains its top-of-stack; so pop the
+                   ; new top of stack from RAM.
+98F6  A801         mov r0,dr1  ; restore Pstack pointer
+98F8  8508A0       mov p2,UP  ; set new stack page
+98FB  02813D       ljmp poptos  ; pop TOS and return
+                   
+                   ; -----------------------------------------------
+                   ; INITTASK   xt a --     initialize a task area
+                   ; Given the xt (code address) of a Forth word to
+                   ; execute, and the address of a task's save area,
+                   ; fill in that save area so the given word will
+                   ; execute when that task is started.
+98FE  C998         DB LOW(link), HIGH(link)
+                   link SET $+1
+9900  0008494E..   DB 0,8,'INITTASK'
+990A  740A         INITTASK: mov a,#0x0a  ; length
+990C  F0           movx @dptr,a
+990D  A3           inc dptr
+990E  E2           movx a,@r0  ; low byte of xt
+990F  08           inc r0
+9910  FA           mov r2,a
+9911  E2           movx a,@r0  ; high byte of xt
+9912  08           inc r0
+9913  F0           movx @dptr,a  ; store high byte first
+9914  A3           inc dptr
+9915  EA           mov a,r2
+9916  F0           movx @dptr,a
+9917  A3           inc dptr
+9918  E583         mov a,dph  ; UAREA=SaveArea+100h, so
+991A  04           inc a  ; DPH+1 = UAREA high byte
+991B  F0           movx @dptr,a
+991C  A3           inc dptr
+991D  A3           inc dptr  ; skip 6 don't-cares
+991E  A3           inc dptr
+991F  A3           inc dptr
+9920  A3           inc dptr
+9921  A3           inc dptr
+9922  A3           inc dptr
+9923  74FD         mov a,#0xfd  ; initial Pstack pointer
+9925  F0           movx @dptr,a
+9926  02813D       ljmp poptos
+                   
+                   ; -----------------------------------------------
+                   ; PREEMPT              force a task switch
+                   ; If entered from an interrupt, this will cause
+                   ; a switch to the next task in the round robin.
+                   ; The task link must be in the first cell of the
+                   ; user area (user variable U0).  Note that this
+                   ; is an assembler subroutine and must not be
+                   ; called as a Forth word.
+9929  C0D0         PREEMPT: push psw  ; save regs used by SWITCH
+992B  C0E0         push acc
+992D  C0F0         push b
+992F  C001         push dr1
+9931  C002         push dr2
+9933  C003         push dr3
+9935  12811D       lcall pushtos  ; DPTR saved on Data stack!
+9938  850883       mov dph,UP  ; fetch task link...
+993B  758200       mov dpl,#0
+993E  E0           movx a,@dptr
+993F  FA           mov r2,a
+9940  A3           inc dptr
+9941  E0           movx a,@dptr
+9942  8A82         mov dpl,r2
+9944  F583         mov dph,a  ; ...to DPTR
+9946  11D0         acall SWITCH  ; switch to next task
+                   ; Execution will resume here when the round-robin
+                   ; comes back to this task.  Note that the last
+                   ; action of SWITCH is to restore DPH:DPL from the
+                   ; Data stack, with "poptos".
+9948  D003         pop dr3  ; restore regs
+994A  D002         pop dr2
+994C  D001         pop dr1
+994E  D0F0         pop b
+9950  D0E0         pop acc
+9952  D0D0         pop psw
+9954  32           reti
+                   
+                   ; -----------------------------------------------
+                   ; Sample timer 0 interrupt, entered when timer 0
+                   ; rolls over from FFFF to 0000.  The interrupt
+                   ; flag is automatically cleared when the
+                   ; interrupt service routine is entered.
+9955  80D2         CLOCK: sjmp PREEMPT
+                   
+                   ; CLOCKON starts timer 0 & enables the interrupt
+9957  0199         DB LOW(link), HIGH(link)
+                   link SET $+1
+9959  0007434C..   DB 0,7,'CLOCKON'
+9962  758921       CLOCKON: mov tmod,#0x21  ; T1 mode 2, T0 mode 1
+9965  758C00       mov th0,#0x0
+9968  758A00       mov tl0,#0x0
+996B  D28C         setb tcon.4  ; enable timer 0
+996D  75A882       mov ie,#0x82  ; enable timer 0 irpt
+9970  22           ret
+                   
+                   ; CLOCKOFF stops timer 0 & disables the interrupt
+9971  5A99         DB LOW(link), HIGH(link)
+                   link SET $+1
+9973  0008434C..   DB 0,8,'CLOCKOFF'
+997D  C28C         CLOCKOFF: clr tcon.4  ; disable timer 0
+997F  C2A9         clr ie.1  ; enable timer 0 irpt
+9981  22           ret
+                   
+                   
+9982  7499         DB LOW(link), HIGH(link)
+                   link SET $+1
+9984  00034259..   DB 0,3,'BYE'
+9989  020000       BYE: ljmp 0x0000  ; volta ao monitor (reset: banner e menu de slots)
+                   
+                   ; ===============================================
+                   ; Initial dictionary pointer for CamelForth.
+                   ; DO NOT delete!
+                   lastword EQU link  ; NFA of final word
+                   
+                   ; EXTINIT2: procura extensoes nos slots 1 (A000h) e 2 (C000h).  Para cada uma que
+                   ; tenha a assinatura, copia o ultimo nome do dicionario (LATEST) e o ponteiro de
+                   ; dados (DP) dela para a area do usuario.  A extensao do slot 2 continua o
+                   ; dicionario da do slot 1; se o slot 1 nao tiver extensao, o slot 2 e ignorado.
+                   ; Formato: base+0 LJMP 0000 (inofensivo se alguem der B 1) | base+3 'F' 'X' |
+                   ;          base+5 LATEST lo,hi | base+7 DP lo,hi
+                   ; Nao mexe em R0 (pilha), R6, R7.
+998C  7AA0         EXTINIT2: mov r2,#0xA0  ; base da extensao: A0 depois C0 (alto byte)
+998E  8A83         exti_n: mov dph,r2
+9990  758203       mov dpl,#3
+9993  E4           clr a
+9994  93           movc a,@a+dptr
+9995  B4462F       cjne a,#0x46,exti_x  ; 'F'
+9998  A3           inc dptr
+9999  E4           clr a
+999A  93           movc a,@a+dptr
+999B  B45829       cjne a,#0x58,exti_x  ; 'X'
+999E  A3           inc dptr  ; DPTR = base+5
+999F  7C0E         mov r4,#14  ; LATEST = U+14
+99A1  31AF         acall exti_c
+99A3  7C08         mov r4,#8  ; DP = U+8
+99A5  31AF         acall exti_c
+99A7  EA           mov a,r2
+99A8  2420         add a,#0x20  ; A0 -> C0 -> E0
+99AA  FA           mov r2,a
+99AB  B4E0E0       cjne a,#0xE0,exti_n
+99AE  22           ret
+99AF  7D02         exti_c: mov r5,#2  ; copia 2 bytes do codigo (DPTR) para U+R4
+99B1  E4           exti_l: clr a
+99B2  93           movc a,@a+dptr
+99B3  A3           inc dptr
+99B4  FB           mov r3,a
+99B5  C082         push dpl
+99B7  C083         push dph
+99B9  850883       mov dph,UP
+99BC  8C82         mov dpl,r4
+99BE  EB           mov a,r3
+99BF  F0           movx @dptr,a
+99C0  D083         pop dph
+99C2  D082         pop dpl
+99C4  0C           inc r4
+99C5  DDEA         djnz r5,exti_l
+99C7  22           exti_x: ret
+                   
+                   
+                   
+                   
+
+SIMBOLOS
+ABORT                    CODE   92F8
+ABORTQUOTE               CODE   9324
+ABS                      CODE   8984
+ACC1                     CODE   8C0D
+ACC3                     CODE   8C49
+ACC4                     CODE   8C57
+ACC5                     CODE   8C59
+ACCEPT                   CODE   8C01
+AGAIN                    CODE   9581
+ALIGN                    CODE   8743
+ALIGNED                  CODE   874F
+ALLOT                    CODE   8EFB
+AND                      CODE   82F2
+BACKSLASH                CODE   9388
+BASE                     CODE   889D
+BEGIN                    CODE   9561
+BL                       CODE   885D
+BRACCHAR                 CODE   9365
+BRACTICK                 CODE   94C1
+BRANCH                   EQU    0000
+BYE                      CODE   9989
+CCOMMA                   CODE   8F17
+CELL                     CODE   8758
+CELLPLUS                 CODE   8765
+CELLS                    CODE   8771
+CEXIT                    CODE   87EA
+CFETCH                   CODE   826F
+CHAR                     CODE   934F
+CHARPLUS                 CODE   877C
+CHARS                    CODE   8787
+CLOCK                    CODE   9955
+CLOCKOFF                 CODE   997D
+CLOCKON                  CODE   9962
+CMOVE                    CODE   8625
+CMOVE1                   CODE   8633
+CMOVE2                   CODE   8645
+CMOVEUP                  CODE   8653
+CMOVU1                   CODE   866B
+CMOVU2                   CODE   8681
+CODERAM                  EQU    2000
+COLD                     CODE   9752
+COLON                    CODE   94A5
+COMBR1                   CODE   8810
+COMMA                    CODE   8F05
+COMMABRANCH              CODE   87FD
+COMMACF                  CODE   87CE
+COMMADEST                CODE   8821
+COMMAUNLOOP              CODE   884F
+COMMAXT                  CODE   87A2
+CONSTANT                 CODE   80BF
+COUNT                    CODE   8B7A
+CR                       CODE   8B8C
+CREATE                   CODE   939D
+CSTORE                   CODE   8255
+CYPROP                   CODE   840A
+DABS                     CODE   89C7
+DATARAM                  EQU    6000
+DECIMAL                  CODE   8ECA
+DEPTH                    CODE   96AF
+DIGITQ                   CODE   90CE
+DIV1                     CODE   8586
+DIV2                     CODE   85AF
+DIV3                     CODE   859A
+DIV4                     CODE   85AE
+DNEG1                    CODE   89BE
+DNEGATE                  CODE   8994
+DO                       CODE   95E1
+DOCON                    CODE   80D1
+DOCREATE                 CODE   80D1
+DODOES                   CODE   8100
+DOES                     CODE   93F6
+DOROM                    CODE   80F9
+DOT                      CODE   8EA5
+DOTA                     CODE   9814
+DOTB                     CODE   97FF
+DOTHEX                   CODE   97DE
+DOTHH                    CODE   97EF
+DOTQUOTE                 CODE   8D2C
+DOTS                     CODE   9714
+DOTS1                    CODE   9733
+DOTS2                    CODE   9749
+DOUSER                   CODE   80EC
+DOVAR                    CODE   80D1
+DP                       CODE   88B6
+DPHOK                    CODE   835D
+DR1                      EQU    0001
+DR2                      EQU    0002
+DR3                      EQU    0003
+DR4                      EQU    0004
+DR5                      EQU    0005
+DR6                      EQU    0006
+DR7                      EQU    0007
+DROP                     CODE   813D
+DTOI                     CODE   861A
+DUMP                     CODE   9831
+DUMP1                    CODE   9839
+DUP                      CODE   811D
+ELSE                     CODE   9542
+EMIT                     CODE   802A
+ENDLOOP                  CODE   95FE
+ENVIRONMENTQ             CODE   96CE
+EQUAL                    CODE   8421
+EVALUATE                 CODE   9274
+EXECUTE                  CODE   8099
+EXIT                     CODE   8066
+EXTINIT                  CODE   978E
+EXTINIT2                 CODE   998C
+EXTI_C                   CODE   99AF
+EXTI_L                   CODE   99B1
+EXTI_N                   CODE   998E
+EXTI_X                   CODE   99C7
+FETCH                    CODE   8260
+FETCHP1                  CODE   989A
+FETCHTCON                CODE   98BC
+FILL                     CODE   85C9
+FILLLOOP                 CODE   85DE
+FILLTEST                 CODE   85E0
+FIND                     CODE   9056
+FIND1                    CODE   905C
+FIND2                    CODE   9079
+FIND3                    CODE   90A1
+FMMOD1                   CODE   8A76
+FMSLASHMOD               CODE   8A2B
+GETREGS                  CODE   98F1
+GREATER                  CODE   8438
+HALFOVER                 CODE   8159
+HERE                     CODE   8EED
+HEX                      CODE   8EDB
+HI                       CODE   97CF
+HIDE                     CODE   9444
+HOLD                     CODE   8DEE
+HP                       CODE   88E0
+IALLOT                   CODE   8F3C
+ICCOMMA                  CODE   8F5A
+ICFETCH                  CODE   829F
+ICOMMA                   CODE   8F47
+ICOUNT                   CODE   8D40
+ICSTORE                  CODE   8285
+IDP                      CODE   88F7
+IF                       CODE   9518
+IFETCH                   CODE   828D
+IHERE                    CODE   8F2D
+II                       CODE   84D2
+IMMED                    EQU    0001
+IMMEDIATE                CODE   948F
+IMMEDQ                   CODE   9048
+INITTASK                 CODE   990A
+INTER1                   CODE   9209
+INTER2                   CODE   923E
+INTER3                   CODE   9241
+INTER4                   CODE   9243
+INTER5                   CODE   924F
+INTER6                   CODE   9263
+INTER8                   CODE   9263
+INTER9                   CODE   9265
+INTERPRET                CODE   91F8
+INVERT                   CODE   8330
+ISQUOTE                  CODE   8CE9
+ISTORE                   CODE   827C
+ITOD                     CODE   85EE
+ITOD1                    CODE   85FC
+ITOD2                    CODE   860E
+ITYP3                    CODE   8D69
+ITYP4                    CODE   8D7C
+ITYP5                    CODE   8D7F
+ITYPE                    CODE   8D55
+IWORD                    CODE   8D89
+JJ                       CODE   84EF
+KEY                      CODE   803B
+L0                       CODE   8919
+LASTWORD                 EQU    9985
+LATEST                   CODE   88D5
+LEAVE                    CODE   963E
+LEFTBRACKET              CODE   9421
+LESS                     CODE   842A
+LESSNUM                  CODE   8E06
+LFROM                    CODE   95C6
+LINK                     SET    9985
+LIT                      CODE   8072
+LITER1                   CODE   90C3
+LITERAL                  CODE   90AD
+LO                       CODE   97C8
+LOOP                     CODE   961E
+LOOP1                    CODE   9607
+LOOP2                    CODE   9615
+LOOPSENSE                CODE   8471
+LP                       CODE   88EB
+LSHIFT                   CODE   839E
+LSHLOOP                  CODE   83AB
+LSHTEST                  CODE   83B6
+MAX                      CODE   8AD4
+MAX1                     CODE   8AE1
+MIN                      CODE   8AEB
+MIN1                     CODE   8AF8
+MINUS                    CODE   82DD
+MOD                      CODE   8AAA
+MOVE                     CODE   967D
+MOVE1                    CODE   969F
+MOVE2                    CODE   96A5
+MPLUS                    CODE   82BF
+MSBOK                    CODE   8430
+MSTAR                    CODE   89D2
+NEGATE                   CODE   8341
+NEQUAL                   CODE   86F1
+NEQUDONE                 CODE   8735
+NEQUFAIL                 CODE   872D
+NEQULOOP                 CODE   8709
+NEQUTEST                 CODE   8723
+NFATOCFA                 CODE   9030
+NFATOLFA                 CODE   901D
+NINIT                    CODE   8954
+NIP                      CODE   8232
+NOTEQUAL                 CODE   83F9
+NUM                      CODE   8E3A
+NUMERIC                  CODE   97E7
+NUMGREATER               CODE   8E64
+NUMS                     CODE   8E4E
+NUMS1                    CODE   8E4E
+ONEMINUS                 CODE   8357
+ONEPLUS                  CODE   834F
+OR                       CODE   8305
+OVER                     CODE   816D
+PAD                      CODE   890E
+PAREN                    CODE   9377
+PLUS                     CODE   82AC
+PLUSLOOP                 CODE   962E
+PLUSLPSENSE              CODE   8489
+PLUSSTORE                CODE   83E4
+POPTOS                   CODE   813D
+POST1                    CODE   950E
+POST2                    CODE   9511
+POSTPONE                 CODE   94DA
+PREEMPT                  CODE   9929
+PUSHTOS                  CODE   811D
+QABO1                    CODE   9317
+QABORT                   CODE   930A
+QBRANCH                  CODE   845B
+QDNEGATE                 CODE   89B4
+QDUP                     CODE   812E
+QNEG1                    CODE   897C
+QNEGATE                  CODE   8971
+QNUM1                    CODE   91D4
+QNUM2                    CODE   91E5
+QNUM3                    CODE   91EA
+QNUMBER                  CODE   91A5
+QSIGN                    CODE   9117
+QSIGN1                   CODE   914F
+QUERYKEY                 CODE   8051
+QUIT                     CODE   92A8
+QUIT1                    CODE   92C2
+QUIT2                    CODE   92EA
+RECURSE                  CODE   9411
+REPEAT                   CODE   95A4
+RESET                    CODE   8003
+REVEAL                   CODE   9468
+RFETCH                   CODE   81CF
+RFROM                    CODE   81B4
+RIGHTBRACKET             CODE   9431
+ROT                      CODE   8187
+RP0                      CODE   8924
+RPFETCH                  CODE   8208
+RPSTORE                  CODE   821E
+RSHIFT                   CODE   83C3
+RSHLOOP                  CODE   83D0
+RSHTEST                  CODE   83DB
+S0                       CODE   8902
+SAVEREGS                 CODE   98E3
+SCAN                     CODE   86C0
+SCANLOOP                 CODE   86D3
+SCANMIS                  CODE   86DC
+SCANTEST                 CODE   86D8
+SEMICOLON                CODE   94B3
+SIGN                     CODE   8E7B
+SIGN1                    CODE   8E8A
+SKIPLOOP                 CODE   86A0
+SKIPMIS                  CODE   86A9
+SKIPTEST                 CODE   86A5
+SLASH                    CODE   8A9E
+SLASHMOD                 CODE   8A8F
+SLASHSTRING              CODE   8F7F
+SMSLASHREM               CODE   89F6
+SOURCE                   CODE   8F70
+SPACE                    CODE   8BA5
+SPACES                   CODE   8BB5
+SPCS1                    CODE   8BB5
+SPCS2                    CODE   8BC4
+SPFETCH                  CODE   81E8
+SPSTORE                  CODE   81FD
+SQUOTE                   CODE   8D06
+SSMOD                    CODE   8AB8
+STAR                     CODE   8A82
+STARSLASH                CODE   8AC8
+STATE                    CODE   88AB
+STOD                     CODE   8960
+STORCOLON                CODE   87DA
+STORE                    CODE   8246
+STORECF                  CODE   87B5
+STOREDEST                CODE   8835
+STOREP1                  CODE   988D
+STORETCON                CODE   98AD
+SWAB                     CODE   97C0
+SWAPBYTES                CODE   8366
+SWITCH                   CODE   98D0
+SWOP                     CODE   814E
+TAKELOOP                 CODE   847C
+TERMLOOP                 CODE   849C
+THEN                     CODE   9531
+TIB                      CODE   8879
+TIBSIZE                  CODE   886D
+TICK                     CODE   9334
+TICKSOURCE               CODE   88C6
+TOBODY                   CODE   8791
+TOCOUNTED                CODE   8F9D
+TODIGIT                  CODE   8E17
+TOIN                     CODE   8890
+TOL                      CODE   95AE
+TONUM1                   CODE   915B
+TONUM2                   CODE   9177
+TONUM3                   CODE   9199
+TONUMBER                 CODE   915B
+TOR                      CODE   81A0
+TUCK                     CODE   823D
+TWODROP                  CODE   8B2E
+TWODUP                   CODE   8B3C
+TWOFETCH                 CODE   8B01
+TWOOVER                  CODE   8B61
+TWOSLASH                 CODE   8386
+TWOSTAR                  CODE   8374
+TWOSTORE                 CODE   8B16
+TWOSWAP                  CODE   8B4B
+TYP3                     CODE   8C81
+TYP4                     CODE   8C94
+TYP5                     CODE   8C97
+TYPE                     CODE   8C6D
+U0                       CODE   8884
+UDOT                     CODE   8E91
+UDSLASHMOD               CODE   8DA7
+UDSTAR                   CODE   8DCB
+UGREATER                 CODE   844C
+UINIT                    CODE   8932
+ULESS                    CODE   8442
+UMAX                     CODE   8BE7
+UMAX1                    CODE   8BF4
+UMIN                     CODE   8BCF
+UMIN1                    CODE   8BDC
+UMSLASHMOD               CODE   8576
+UMSTAR                   CODE   8533
+UNLOOP                   CODE   851B
+UNTIL                    CODE   956D
+UP                       EQU    0008
+UPHI                     EQU    007B
+USER                     CODE   80E7
+VARIABLE                 CODE   80AB
+WDS1                     CODE   96E6
+WHILE                    CODE   9595
+WITHIN                   CODE   9663
+WORD1                    CODE   8FE2
+WORDS                    CODE   96E0
+XDO                      CODE   84A7
+XDOES                    CODE   93DF
+XISQUOTE                 CODE   8CA1
+XLOOP                    CODE   8471
+XOR                      CODE   8319
+XPLUSLOOP                CODE   8489
+XSKIP                    CODE   868D
+XSQUOTE                  CODE   8CB7
+XWORD                    CODE   8FB3
+ZEQU1                    CODE   8405
+ZEROEQUAL                CODE   8403
+ZEROLESS                 CODE   8417
+ZEROSENSE                CODE   845B
