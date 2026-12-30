@@ -27,7 +27,7 @@ Troque o 8031 por um **AT89S52** e a EPROM por uma **EEPROM X28C256**, com ~9 fi
 
 ## Começando
 
-1. Leia o [manual em português](manual_pt/Manual_Montagem_8031_PT_v1.02.pdf): Parte 1 (montagem do kit), Parte 2 (informações técnicas) e **Apêndice A** (modificação).
+1. Leia o [manual em português](manual_pt/Manual_Montagem_8031_PT_v1.05.pdf): Parte 1 (montagem do kit), Parte 2 (informações técnicas) e **Apêndice A** (modificação).
 2. Grave `rom/monitor_mutirao_v1.01.hex` no AT89S52 e faça as ligações do Apêndice A.
 3. Com o terminal a 9600 8N1, use `L C000` e envie `rom/basic52_c000_v1.01.bin` por XMODEM-CRC.
 
